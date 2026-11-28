@@ -801,16 +801,21 @@ private:
         });
 
         if (locked_it != candidates.end()) {
-          // Validate spatial consistency via Kalman gate
+          // Validate spatial consistency via Kalman gate & anti-cut-in jump filter
           const double dist_to_kf = kf_.distance_to(locked_it->rel_x, locked_it->rel_y);
-          const double gate_radius = kf_.get_gate_radius(0.95, 1.8);
-          if (dist_to_kf <= gate_radius) {
+          const double gate_radius = kf_.get_gate_radius(0.55, 1.1);
+          const double time_since_seen_step1 = now().seconds() - last_seen_sec_;
+          const bool sudden_cut_in =
+            (time_since_seen_step1 < 0.5) &&
+            (locked_it->rel_x < kf_.x() - 0.30 ||
+             (candidates.size() >= 2 && dist_to_kf > 0.40));
+          if (dist_to_kf <= gate_radius && !sudden_cut_in) {
             target_it = locked_it;
           } else {
             RCLCPP_WARN_THROTTLE(
               get_logger(), *get_clock(), 1000,
-              "[FOLLOW] ID %d detected outside KF gate (dist=%.2f m > gate=%.2f m). Holding lock...",
-              locked_person_id_, dist_to_kf, gate_radius);
+              "[FOLLOW] Rejecting ID %d jump/cut-in (dist=%.2f m, gate=%.2f m, rel_x=%.2f vs kf_x=%.2f). Holding lock...",
+              locked_person_id_, dist_to_kf, gate_radius, locked_it->rel_x, kf_.x());
           }
         }
 
@@ -832,9 +837,14 @@ private:
 
           // Check if nearest eligible candidate is within tight Kalman gate radius
           const double re_gate_radius = strict_id_lock_
-            ? (best_cand != candidates.end() && best_cand->is_operator ? kf_.get_gate_radius(0.65, 1.3) : 0.55)
+            ? (best_cand != candidates.end() && best_cand->is_operator ? kf_.get_gate_radius(0.55, 1.1) : 0.45)
             : kf_.get_gate_radius(0.85, 2.0);
-          if (best_cand != candidates.end() && min_kf_dist <= re_gate_radius) {
+          const double time_since_seen_step2 = now().seconds() - last_seen_sec_;
+          const bool cut_in_cand = (best_cand != candidates.end()) &&
+            (time_since_seen_step2 < 0.5) &&
+            (best_cand->rel_x < kf_.x() - 0.30 ||
+             (candidates.size() >= 2 && min_kf_dist > 0.40));
+          if (best_cand != candidates.end() && min_kf_dist <= re_gate_radius && !cut_in_cand) {
             RCLCPP_INFO(
               get_logger(),
               "\033[93m[FOLLOW] Re-lock target via Kalman Gate: old ID %d -> new ID %d (KF dist=%.2f m <= gate=%.2f m)\033[0m",

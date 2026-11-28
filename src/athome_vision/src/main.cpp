@@ -3895,10 +3895,11 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
       const double dist_diff = std::hypot(cand.x - pred_x, cand.y - pred_y);
       if (dist_diff > effective_max_dist) continue;
 
-      // Tolak kandidat yang memotong jalur mendadak di depan operator (hanya saat jeda singkat dt < 1.0s)
-      if (!is_same_zed_id && dt < 1.0 && pred_x > 0.8) {
-        if (cand.x < pred_x - 0.35) continue;
-        if (std::abs(cand.y - pred_y) > 0.45) continue;
+      // Tolak kandidat yang memotong jalur mendadak di depan operator (hanya saat jeda singkat dt < 1.0s),
+      // termasuk saat ZED memindahkan body.id yang sama ke orang yang lewat di depan.
+      if (dt < 1.0 && pred_x > 0.8) {
+        if (cand.x < pred_x - 0.25) continue;
+        if ((!is_same_zed_id || entries.size() >= 2) && std::abs(cand.y - pred_y) > 0.35) continue;
       }
 
       double color_penalty = 0.0;
