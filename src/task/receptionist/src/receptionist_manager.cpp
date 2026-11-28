@@ -143,6 +143,7 @@ struct DetectedObject {
   double x{0.0};
   double y{0.0};
   double z{0.0};
+  bool has_3d{false};
 };
 
 // ==============================================================================
@@ -393,6 +394,7 @@ private:
   std::vector<DetectedObject> latest_drinks_;
   rclcpp::Time last_drink_msg_time_{0, 0, RCL_ROS_TIME};
   std::vector<DetectedObject> table_drinks_snapshot_;
+  std::unordered_map<std::string, std::vector<DetectedObject>> drink_history_;
   bool drinks_detected_on_arrival_{false};
   bool beverage_snapshot_locked_{false};
   std::vector<std::string> latest_attributes_;
@@ -642,6 +644,7 @@ private:
       std::lock_guard<std::mutex> lock(vision_mutex_);
       drinks_detected_on_arrival_ = false;
       table_drinks_snapshot_.clear();
+      drink_history_.clear();
       beverage_snapshot_locked_ = false;
       latest_drinks_.clear();
       latest_attributes_.clear();
@@ -691,6 +694,7 @@ private:
       std::lock_guard<std::mutex> lock(vision_mutex_);
       if (next_state == ReceptionistState::ASK_DRINK) {
         table_drinks_snapshot_.clear();
+        drink_history_.clear();
         drinks_detected_on_arrival_ = false;
         beverage_snapshot_locked_ = false;
         latest_drinks_.clear();
@@ -918,19 +922,54 @@ private:
 
   void mergeDrinksIntoSnapshotLocked(const std::vector<DetectedObject> & items)
   {
+    auto medianOf = [](std::vector<double> & vals) -> double {
+      std::sort(vals.begin(), vals.end());
+      return vals[vals.size() / 2];
+    };
+
     for (const auto & item : items) {
       const std::string canon = canonicalDrinkName(item.name);
       if (canon.empty()) continue;
+      // Filter background objects outside typical table range (0.25m - 2.2m)
+      if (item.has_3d && (item.x < 0.25 || item.x > 2.20)) continue;
+
+      auto & hist = drink_history_[canon];
+      hist.push_back(item);
+      if (hist.size() > 25) {
+        hist.erase(hist.begin());
+      }
+
+      DetectedObject agg = item;
+      std::vector<double> cxs, xs, ys, zs;
+      for (const auto & s : hist) {
+        cxs.push_back(static_cast<double>(s.bbox_x) + static_cast<double>(s.bbox_w) * 0.5);
+        if (s.has_3d) {
+          xs.push_back(s.x);
+          ys.push_back(s.y);
+          zs.push_back(s.z);
+        }
+      }
+      if (!cxs.empty()) {
+        const double med_cx = medianOf(cxs);
+        agg.bbox_x = static_cast<int>(std::round(med_cx - static_cast<double>(agg.bbox_w) * 0.5));
+      }
+      if (!xs.empty()) {
+        agg.x = medianOf(xs);
+        agg.y = medianOf(ys);
+        agg.z = medianOf(zs);
+        agg.has_3d = true;
+      }
+
       bool updated = false;
       for (auto & existing : table_drinks_snapshot_) {
         if (canonicalDrinkName(existing.name) == canon) {
-          existing = item;
+          existing = agg;
           updated = true;
           break;
         }
       }
       if (!updated) {
-        table_drinks_snapshot_.push_back(item);
+        table_drinks_snapshot_.push_back(agg);
       }
     }
   }
@@ -959,6 +998,7 @@ private:
     for (const auto & item : raw_list) {
       const std::string canon = canonicalDrinkName(item.name);
       if (canon.empty()) continue;
+      if (item.has_3d && (item.x < 0.25 || item.x > 2.20)) continue;
       bool exists = false;
       for (auto & d : drinks_list) {
         if (canonicalDrinkName(d.name) == canon) {
@@ -981,8 +1021,25 @@ private:
     const double cam_w = (camera_width_ > 0) ? static_cast<double>(camera_width_) : 672.0;
     const double cam_center = cam_w * 0.5;
 
+    auto isNearCamCenter = [&](const DetectedObject & d) -> bool {
+      if (d.has_3d) {
+        return std::abs(d.y) <= 0.12;
+      }
+      return std::abs(centerX(d) - cam_center) <= cam_w * 0.10;
+    };
+    auto isFarFromCamCenter = [&](const DetectedObject & d) -> bool {
+      if (d.has_3d) {
+        return std::abs(d.y) >= 0.18;
+      }
+      return std::abs(centerX(d) - cam_center) >= cam_w * 0.18;
+    };
+
     auto sideByIndex = [&](size_t idx) -> std::string {
       if (drinks_list.size() == 2) {
+        const size_t other = (idx == 0) ? 1 : 0;
+        if (isNearCamCenter(drinks_list[idx]) && isFarFromCamCenter(drinks_list[other])) {
+          return "center";
+        }
         return (idx == 0) ? "left" : "right";
       }
       if (drinks_list.size() >= 3) {
@@ -997,11 +1054,16 @@ private:
         const double ratio = (span > 1.0) ? ((cx - cx_min) / span) : 0.5;
         const bool is_centered_in_cluster = (ratio >= 0.28 && ratio <= 0.72) &&
                                             (std::abs(cx - cluster_center) <= span * 0.22);
-        const bool is_centered_in_camera = (std::abs(cx - cam_center) <= cam_w * 0.12);
+        const bool is_centered_in_camera = isNearCamCenter(drinks_list[idx]);
         if (is_centered_in_cluster || is_centered_in_camera) {
           return "center";
         }
         return (cx < cluster_center) ? "left" : "right";
+      }
+      if (drinks_list[idx].has_3d) {
+        if (drinks_list[idx].y < -0.10) return "left";
+        if (drinks_list[idx].y > 0.10) return "right";
+        return "center";
       }
       const double cx = centerX(drinks_list[idx]);
       const double deadband = cam_w * 0.10;
@@ -2079,6 +2141,7 @@ private:
         obj.x = coords[0];
         obj.y = coords[1];
         obj.z = coords[2];
+        obj.has_3d = std::isfinite(obj.x) && std::isfinite(obj.y) && std::isfinite(obj.z);
       }
       list.push_back(obj);
     }
