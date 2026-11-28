@@ -128,6 +128,8 @@ struct PersonProfile {
   std::string gender{"unknown"};
   std::string shirt_color;
   std::string hair_color;
+  std::string hair_length;
+  std::string hair_style;
   std::string pants_color;
   bool has_hat{false};
   bool has_glasses{false};
@@ -165,9 +167,13 @@ public:
     host_.gender = requireYamlParameter<std::string>("host.gender");
     host_.shirt_color = requireYamlParameter<std::string>("host.shirt_color");
     host_.hair_color = requireYamlParameter<std::string>("host.hair_color");
+    declare_parameter<std::string>("host.hair_length", "");
+    declare_parameter<std::string>("host.hair_style", "");
     declare_parameter<std::string>("host.pants_color", "");
     declare_parameter<bool>("host.has_hat", false);
     declare_parameter<bool>("host.has_glasses", false);
+    host_.hair_length = get_parameter("host.hair_length").as_string();
+    host_.hair_style = get_parameter("host.hair_style").as_string();
     host_.pants_color = get_parameter("host.pants_color").as_string();
     host_.has_hat = get_parameter("host.has_hat").as_bool();
     host_.has_glasses = get_parameter("host.has_glasses").as_bool();
@@ -176,6 +182,12 @@ public:
       host_.shirt_color + " shirt",
       host_.hair_color + " hair"
     };
+    if (!host_.hair_length.empty()) {
+      host_.attributes.push_back(host_.hair_length);
+    }
+    if (!host_.hair_style.empty()) {
+      host_.attributes.push_back(host_.hair_style);
+    }
     if (!host_.pants_color.empty()) {
       host_.attributes.push_back(host_.pants_color);
     }
@@ -401,6 +413,8 @@ private:
   std::unordered_map<std::string, int> attr_gender_counts_;
   std::unordered_map<std::string, int> attr_shirt_counts_;
   std::unordered_map<std::string, int> attr_hair_counts_;
+  std::unordered_map<std::string, int> attr_hair_length_counts_;
+  std::unordered_map<std::string, int> attr_hair_style_counts_;
   std::unordered_map<std::string, int> attr_pants_counts_;
   int attr_hat_true_count_{0};
   int attr_glasses_true_count_{0};
@@ -612,6 +626,8 @@ private:
     profile.gender = "unknown";
     profile.shirt_color.clear();
     profile.hair_color.clear();
+    profile.hair_length.clear();
+    profile.hair_style.clear();
     profile.pants_color.clear();
     profile.has_hat = false;
     profile.has_glasses = false;
@@ -651,6 +667,8 @@ private:
       attr_gender_counts_.clear();
       attr_shirt_counts_.clear();
       attr_hair_counts_.clear();
+      attr_hair_length_counts_.clear();
+      attr_hair_style_counts_.clear();
       attr_pants_counts_.clear();
       attr_hat_true_count_ = 0;
       attr_glasses_true_count_ = 0;
@@ -1101,6 +1119,8 @@ private:
     std::unordered_map<std::string, int> gender_counts;
     std::unordered_map<std::string, int> shirt_counts;
     std::unordered_map<std::string, int> hair_counts;
+    std::unordered_map<std::string, int> hair_length_counts;
+    std::unordered_map<std::string, int> hair_style_counts;
     std::unordered_map<std::string, int> pants_counts;
     int hat_cnt = 0;
     int glasses_cnt = 0;
@@ -1113,6 +1133,8 @@ private:
       gender_counts = attr_gender_counts_;
       shirt_counts = attr_shirt_counts_;
       hair_counts = attr_hair_counts_;
+      hair_length_counts = attr_hair_length_counts_;
+      hair_style_counts = attr_hair_style_counts_;
       pants_counts = attr_pants_counts_;
       hat_cnt = attr_hat_true_count_;
       glasses_cnt = attr_glasses_true_count_;
@@ -1144,10 +1166,14 @@ private:
     int g_cnt = 0, g_tot = 0;
     int s_cnt = 0, s_tot = 0;
     int h_cnt = 0, h_tot = 0;
+    int hl_cnt = 0, hl_tot = 0;
+    int hs_cnt = 0, hs_tot = 0;
     int p_cnt = 0, p_tot = 0;
     const std::string consensus_gender = pickConsensus(gender_counts, g_cnt, g_tot);
     const std::string consensus_shirt = pickConsensus(shirt_counts, s_cnt, s_tot);
     const std::string consensus_hair = pickConsensus(hair_counts, h_cnt, h_tot);
+    const std::string consensus_hair_length = pickConsensus(hair_length_counts, hl_cnt, hl_tot);
+    const std::string consensus_hair_style = pickConsensus(hair_style_counts, hs_cnt, hs_tot);
     const std::string consensus_pants = pickConsensus(pants_counts, p_cnt, p_tot);
     const bool consensus_hat =
       (total_frames >= kMinAttrSamples && hat_cnt >= kMinAttrSamples &&
@@ -1160,6 +1186,8 @@ private:
     current_guest_.gender = consensus_gender.empty() ? "unknown" : consensus_gender;
     current_guest_.shirt_color = consensus_shirt;
     current_guest_.hair_color = consensus_hair;
+    current_guest_.hair_length = consensus_hair_length;
+    current_guest_.hair_style = consensus_hair_style;
     current_guest_.pants_color = consensus_pants;
     current_guest_.has_hat = consensus_hat;
     current_guest_.has_glasses = consensus_glasses;
@@ -1173,6 +1201,12 @@ private:
     }
     if (!current_guest_.pants_color.empty()) {
       attrs.push_back(current_guest_.pants_color);
+    }
+    if (!current_guest_.hair_length.empty()) {
+      attrs.push_back(current_guest_.hair_length);
+    }
+    if (!current_guest_.hair_style.empty()) {
+      attrs.push_back(current_guest_.hair_style);
     }
     if (!current_guest_.hair_color.empty()) {
       attrs.push_back(current_guest_.hair_color);
@@ -1189,12 +1223,15 @@ private:
       get_logger(),
       "\033[1;32m[VISION]\033[0m G%d (id=%d) Consensus Profile -> "
       "Gender='%s' (%d/%d), Shirt='%s' (%d/%d), Pants='%s' (%d/%d), "
-      "Hair='%s' (%d/%d), Hat=%s (%d/%d), Glasses=%s (%d/%d)",
+      "Hair='%s' (%d/%d), HairLen='%s' (%d/%d), HairStyle='%s' (%d/%d), "
+      "Hat=%s (%d/%d), Glasses=%s (%d/%d)",
       guest_idx_, person_id,
       current_guest_.gender.c_str(), g_cnt, g_tot,
       current_guest_.shirt_color.c_str(), s_cnt, s_tot,
       current_guest_.pants_color.c_str(), p_cnt, p_tot,
       current_guest_.hair_color.c_str(), h_cnt, h_tot,
+      current_guest_.hair_length.c_str(), hl_cnt, hl_tot,
+      current_guest_.hair_style.c_str(), hs_cnt, hs_tot,
       current_guest_.has_hat ? "yes" : "no", hat_cnt, total_frames,
       current_guest_.has_glasses ? "yes" : "no", glasses_cnt, total_frames);
   }
@@ -1205,7 +1242,10 @@ private:
                             (person.gender == "male" || person.gender == "female");
     const bool has_shirt = !isPlaceholderAttr(person.shirt_color);
     const bool has_pants = !isPlaceholderAttr(person.pants_color);
-    const bool has_hair = !isPlaceholderAttr(person.hair_color);
+    const bool has_hair_color = !isPlaceholderAttr(person.hair_color);
+    const bool has_hair_length = !isPlaceholderAttr(person.hair_length);
+    const bool has_hair_style = !isPlaceholderAttr(person.hair_style);
+    const bool has_hair = has_hair_color || has_hair_length || has_hair_style;
     const bool has_hat = person.has_hat;
     const bool has_glasses = person.has_glasses;
     if (!has_gender && !has_shirt && !has_pants && !has_hair && !has_hat && !has_glasses) {
@@ -1272,11 +1312,38 @@ private:
     }
 
     if (has_hair) {
-      std::string hair = person.hair_color;
-      if (hair.find("hair") == std::string::npos) {
-        hair += " hair";
+      const std::string hair_color_norm = normalize(person.hair_color);
+      const std::string hair_len_norm = normalize(person.hair_length);
+      const std::string hair_style_norm = normalize(person.hair_style);
+      if (hair_style_norm == "bald" || hair_len_norm == "bald" ||
+          hair_color_norm.find("bald") != std::string::npos)
+      {
+        parts.push_back("with bald hair");
+      } else {
+        std::string hair_desc;
+        if (has_hair_length && hair_color_norm.find(hair_len_norm) == std::string::npos) {
+          hair_desc += person.hair_length;
+        }
+        if (has_hair_style && hair_color_norm.find(hair_style_norm) == std::string::npos) {
+          if (!hair_desc.empty()) hair_desc += " ";
+          hair_desc += person.hair_style;
+        }
+        if (has_hair_color) {
+          if (!hair_desc.empty()) hair_desc += " ";
+          hair_desc += person.hair_color;
+        }
+        if (hair_desc.find("hair") == std::string::npos) {
+          hair_desc += " hair";
+        }
+        parts.push_back("with " + hair_desc);
       }
-      parts.push_back("with " + hair);
+    }
+
+    if (!has_hat) {
+      parts.push_back("no use hat");
+    }
+    if (!has_glasses) {
+      parts.push_back("no use glasses");
     }
 
     std::string out = pronoun + " " + verb + " " + parts[0];
@@ -2229,8 +2296,33 @@ private:
                    lower_a.find("jeans") != std::string::npos)
         {
           attr_pants_counts_[a]++;
-        } else if (lower_a.find("hair") != std::string::npos) {
-          attr_hair_counts_[a]++;
+        } else if (lower_a.find("hair") != std::string::npos ||
+                   lower_a == "straight" || lower_a == "wavy" ||
+                   lower_a == "curly" || lower_a == "bald" ||
+                   lower_a == "bangs" || lower_a == "ponytail")
+        {
+          bool matched_hair_token = false;
+          for (const auto & w : splitWords(normalize(a))) {
+            if (w == "short" || w == "medium" || w == "long") {
+              attr_hair_length_counts_[w]++;
+              matched_hair_token = true;
+            } else if (w == "straight" || w == "wavy" || w == "curly" ||
+                       w == "bangs" || w == "ponytail" || w == "bald")
+            {
+              attr_hair_style_counts_[w]++;
+              matched_hair_token = true;
+            } else if (w == "black" || w == "brown" || w == "blond" || w == "blonde" ||
+                       w == "gray" || w == "grey" || w == "white" || w == "red")
+            {
+              attr_hair_counts_[w + " hair"]++;
+              matched_hair_token = true;
+            } else if (w == "dark") {
+              matched_hair_token = true;
+            }
+          }
+          if (!matched_hair_token && lower_a.find("hair") != std::string::npos) {
+            attr_hair_counts_[a]++;
+          }
         } else if (lower_a.find("hat") != std::string::npos ||
                    lower_a.find("cap") != std::string::npos)
         {
@@ -2507,6 +2599,8 @@ private:
             attr_gender_counts_.clear();
             attr_shirt_counts_.clear();
             attr_hair_counts_.clear();
+            attr_hair_length_counts_.clear();
+            attr_hair_style_counts_.clear();
             attr_pants_counts_.clear();
             attr_hat_true_count_ = 0;
             attr_glasses_true_count_ = 0;
