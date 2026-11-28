@@ -852,10 +852,10 @@ private:
           return c.is_operator;
         });
         if (target_it == candidates.end()) {
-          // Only fall back to non-operator closest person if never locked yet,
-          // or if strict_id_lock_ is disabled.
+          // Only fall back to non-operator closest person if strict_id_lock_ is disabled
+          // or we have never locked onto an operator yet in this follow session.
           const bool allow_generic_fallback =
-            !strict_id_lock_ || locked_person_id_ < 0;
+            !strict_id_lock_ || (!has_locked_once_ && locked_person_id_ < 0);
           if (allow_generic_fallback) {
             auto closest_it = std::min_element(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b) {
               return a.dist < b.dist;
@@ -872,6 +872,7 @@ private:
             "\033[92m[FOLLOW] Target lock initialized: [ID %d] dist=%.2f m | bearing=%+.1f deg\033[0m",
             target_it->id, target_it->dist, target_it->bearing * 180.0 / M_PI);
           locked_person_id_ = target_it->id;
+          has_locked_once_ = true;
           kf_.init(target_it->rel_x, target_it->rel_y);
         }
       }
@@ -881,11 +882,18 @@ private:
         kf_.updateZED(target_it->rel_x, target_it->rel_y);
         person_matched = true;
         is_predicting = false;
+        has_locked_once_ = true;
         rel_x = kf_.x();
         rel_y = kf_.y();
         raw_dist = std::hypot(rel_x, rel_y);
         raw_bearing = std::atan2(rel_y, rel_x);
         last_seen_sec_ = now().seconds();
+        if (has_map_tf) {
+          const double op_yaw = ryaw + raw_bearing;
+          last_operator_map_x_ = rx + raw_dist * std::cos(op_yaw);
+          last_operator_map_y_ = ry + raw_dist * std::sin(op_yaw);
+          has_last_operator_map_pose_ = true;
+        }
         std_msgs::msg::String status_msg;
         status_msg.data = "TRACKING_ZED";
         follow_status_pub_->publish(status_msg);
@@ -893,6 +901,7 @@ private:
     }
 
     const bool camera_sees_person = person_matched;
+    const bool non_operator_blocking = !camera_sees_person && !candidates.empty();
 
     // =========================================================================
     // OBSTACLE AVOIDANCE & PEEKING LOGIC:
@@ -1063,7 +1072,8 @@ private:
     }
 
     // 5. 360° LiDAR EKF Fusion: If ZED loses sight of target (operator walked to the side or behind):
-    if (!person_matched && enable_lidar_fusion_ && kf_.is_initialized()) {
+    // Do not hijack KF with front-FOV LiDAR clusters when a non-operator is blocking the camera.
+    if (!person_matched && enable_lidar_fusion_ && kf_.is_initialized() && !non_operator_blocking) {
       sensor_msgs::msg::LaserScan::SharedPtr scan;
       {
         std::lock_guard<std::mutex> lock(scan_mutex_);
@@ -1092,6 +1102,11 @@ private:
         for (const auto & cl : clusters) {
           const double cluster_range = std::hypot(cl.x, cl.y);
           if (cluster_range < min_lidar_fusion_dist_) {
+            continue;
+          }
+          // Ignore clusters inside the front camera FOV when ZED cannot see the operator
+          const double cluster_bearing = std::atan2(cl.y, cl.x);
+          if (std::abs(cluster_bearing) < 0.65) {
             continue;
           }
           const double d = kf_.distance_to(cl.x, cl.y);
@@ -1127,6 +1142,7 @@ private:
     // 6. Handle total occlusion (neither ZED nor LiDAR found target):
     if (!person_matched) {
       const double elapsed = now().seconds() - last_seen_sec_;
+      const double seek_timeout = std::max(max_lost_time_ + 5.0, 8.0);
       // DEAD-RECKONING: Track Kalman Filter prediction during short occlusion!
       if (kf_.is_initialized() && elapsed <= occlusion_timeout_) {
         person_matched = true;
@@ -1138,8 +1154,27 @@ private:
         std_msgs::msg::String status_msg;
         status_msg.data = "PREDICTING";
         follow_status_pub_->publish(status_msg);
-      } else {
-        // Target lost beyond timeout: decelerate and stop safely
+      } else if (has_locked_once_ && has_last_operator_map_pose_ && has_map_tf && elapsed <= seek_timeout) {
+        // Approach the operator's last known map coordinate (with obstacle avoidance active)
+        const double dx_map = last_operator_map_x_ - rx;
+        const double dy_map = last_operator_map_y_ - ry;
+        const double dist_to_last_map = std::hypot(dx_map, dy_map);
+        if (dist_to_last_map > stop_distance_) {
+          person_matched = true;
+          is_predicting = true;
+          const double world_bearing = std::atan2(dy_map, dx_map);
+          raw_bearing = normalize_angle(world_bearing - ryaw);
+          raw_dist = dist_to_last_map;
+          rel_x = raw_dist * std::cos(raw_bearing);
+          rel_y = raw_dist * std::sin(raw_bearing);
+          std_msgs::msg::String status_msg;
+          status_msg.data = "SEEKING_LAST_MAP_POSE";
+          follow_status_pub_->publish(status_msg);
+        }
+      }
+
+      if (!person_matched) {
+        // Target lost beyond timeout or already at last map pose: decelerate and stop safely
         current_cmd_vx_ *= 0.70;
         current_cmd_vy_ *= 0.70;
         current_cmd_wz_ *= 0.70;
@@ -1524,6 +1559,10 @@ private:
     kf_.reset();
     has_last_filter_time_ = false;
     locked_person_id_ = -1;
+    has_locked_once_ = false;
+    has_last_operator_map_pose_ = false;
+    last_operator_map_x_ = 0.0;
+    last_operator_map_y_ = 0.0;
     is_following_ = true;
     is_nav_active_ = false;
     is_moving_ = false;
@@ -1551,6 +1590,10 @@ private:
     current_cmd_vy_ = 0.0;
     current_cmd_wz_ = 0.0;
     locked_person_id_ = -1;
+    has_locked_once_ = false;
+    has_last_operator_map_pose_ = false;
+    last_operator_map_x_ = 0.0;
+    last_operator_map_y_ = 0.0;
     prev_bearing_ = 0.0;
     filtered_bearing_ = 0.0;
     has_prev_bearing_ = false;
@@ -1594,6 +1637,13 @@ private:
     }
 
     const double elapsed = now().seconds() - last_seen_sec_;
+    const double seek_timeout = std::max(max_lost_time_ + 5.0, 8.0);
+    if (has_locked_once_ && has_last_operator_map_pose_ && elapsed <= seek_timeout) {
+      // Allow robot to finish approaching the operator's last known map coordinate
+      // without publishing competing zero cmd_vel from the watchdog.
+      return;
+    }
+
     if (elapsed > max_lost_time_) {
       RCLCPP_WARN_THROTTLE(
         get_logger(), *get_clock(), 4000,
@@ -4870,6 +4920,10 @@ private:
   double min_lidar_fusion_dist_{1.2};
 
   int locked_person_id_{-1};
+  bool has_locked_once_{false};
+  bool has_last_operator_map_pose_{false};
+  double last_operator_map_x_{0.0};
+  double last_operator_map_y_{0.0};
   std::atomic<bool> is_following_{false};
   std::atomic<bool> is_nav_active_{false};
   bool is_moving_{false};
