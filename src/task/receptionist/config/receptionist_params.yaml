@@ -10,9 +10,9 @@ receptionist_node:
       y: 2.25                               # Posisi Y minuman
       yaw: 270.0                           # Sudut hadap minuman
     living_room:
-      x: 2.7                               # Posisi X tamu
-      y: 0.0                             # Posisi Y tamu
-      yaw: -130.0                          # Sudut hadap tamu
+      x: 2.8                               # Posisi X tamu
+      y: 0.2                             # Posisi Y tamu
+      yaw: -2.4                          # Sudut hadap tamu
 
     # Operational settings
     global_frame: "map"                    # Frame peta global
@@ -36,14 +36,13 @@ receptionist_node:
     align_chair_tolerance_rad: 0.08        # Toleransi sudut kursi (~4.5 deg agar tidak overshoot bolak-balik)
     camera_width: 1280                     # Lebar piksel kamera
 
-    guest_door_distance: 1.5               # Jarak tamu pintu
-    guest_door_distance_min: 1.35          # Jarak min pintu
-    guest_door_step_forward_speed: 0.50    # Kecepatan maks maju adjust pintu
+    guest_door_distance: 1.3               # Jarak target tamu pintu (m)
+    guest_door_step_forward_speed: 0.40    # Kecepatan maks maju adjust pintu
     guest_door_step_forward_min_speed: 0.35 # Kecepatan min maju adjust pintu
-    guest_door_step_forward_p_gain: 0.40   # P-gain maju adjust pintu
-    guest_door_step_back_speed: 0.40       # Kecepatan mundur pintu
-    guest_door_step_back_min_speed: 0.20   # Kecepatan min mundur adjust pintu
-    guest_door_step_back_p_gain: 0.35      # P-gain mundur adjust pintu
+    guest_door_step_forward_p_gain: 0.30   # P-gain maju adjust pintu
+    guest_door_step_back_speed: 0.20       # Kecepatan mundur pintu
+    guest_door_step_back_min_speed: 0.15   # Kecepatan min mundur adjust pintu
+    guest_door_step_back_p_gain: 0.20      # P-gain mundur adjust pintu
     guest_door_adjust_angular_speed: 0.12  # Kecepatan koreksi sudut saat adjust pintu
     guest_door_timeout_sec: 15.0           # Timeout mundur pintu
     guest_door_align_tolerance: 0.07       # Toleransi lurus pintu

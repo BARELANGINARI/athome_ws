@@ -30,7 +30,7 @@ help_me_carry_node:
     bag_center_deadband_px: 3.0               # Deadband tengah tas
     bag_align_tol_left_px: 8.0                # Toleransi kiri tas
     bag_align_tol_right_px: 8.0               # Toleransi kanan tas
-    max_follow_range: 2.5                     # Jarak maks ikut
+    max_follow_range: 3.0                     # Jarak maks ikut
     max_lost_time: 3.0                        # Timeout target hilang
     occlusion_timeout: 1.5                    # Timeout prediksi oklusi
 
@@ -80,7 +80,9 @@ help_me_carry_node:
     # 8. HOMING QUEUEING & SEARCH
     homing_queue_enabled: true                # Aktifkan antri pulang
     homing_queue_search_enabled: true         # Aktifkan sapuan antrian
-    homing_queue_start_delay: .0             # Jeda awal pulang
+    homing_queue_search_angle_deg: 45.0       # Sudut sapuan pencarian antrian (derajat, kiri & kanan)
+    homing_queue_search_speed: 0.32           # Kecepatan rotasi sapuan antrian (rad/s)
+    homing_queue_start_delay: 3.0             # Jeda awal pulang
     homing_queue_distance: 1.0               # Jarak henti & koordinat slot antrian
     homing_queue_resume_distance: 1.8        # Jarak lanjut pulang
     homing_queue_corridor: 1.20               # Lebar koridor antrian
@@ -125,3 +127,10 @@ help_me_carry_orchestrator:
     tts_timeout_margin_sec: 2.0               # Margin latensi TTS
     follow_prompt_interval_sec: 3.0           # Interval pengingat ikut
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
+
+# =============================================================
+# 10. VISION (BAG DETECTION)
+# =============================================================
+vision:
+  ros__parameters:
+    bag_conf: 0.17                            # Confidence threshold deteksi tas

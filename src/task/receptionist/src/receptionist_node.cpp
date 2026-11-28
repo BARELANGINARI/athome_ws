@@ -51,6 +51,8 @@ struct PersonTarget
   double angle_err{0.0}; // Radian: >0 to left, <0 to right
   double dist{0.0};      // Meter
   std::string label;
+  bool has_bbox{false};
+  double cx{0.0};        // Center X in pixels
 };
 
 inline std::string toLower(std::string s)
@@ -106,8 +108,7 @@ public:
     declare_parameter<std::string>("guest_1_name_topic", "/vision/guest_1_name");
     declare_parameter<std::string>("guest_2_name_topic", "/vision/guest_2_name");
     declare_parameter<double>("host_seated_max_dist", 3.0);
-    declare_parameter<double>("guest_door_distance", 1.2);
-    declare_parameter<double>("guest_door_distance_min", 0.9);
+    declare_parameter<double>("guest_door_distance", 1.3);
     declare_parameter<double>("guest_door_step_forward_speed", 0.25);
     declare_parameter<double>("guest_door_step_forward_min_speed", 0.10);
     declare_parameter<double>("guest_door_step_forward_p_gain", 0.40);
@@ -171,7 +172,6 @@ public:
     guest_2_name_topic_ = get_parameter("guest_2_name_topic").as_string();
     host_seated_max_dist_ = get_parameter("host_seated_max_dist").as_double();
     guest_door_distance_ = get_parameter("guest_door_distance").as_double();
-    guest_door_distance_min_ = get_parameter("guest_door_distance_min").as_double();
     guest_door_step_forward_speed_ = get_parameter("guest_door_step_forward_speed").as_double();
     guest_door_step_forward_min_speed_ = get_parameter("guest_door_step_forward_min_speed").as_double();
     guest_door_step_forward_p_gain_ = get_parameter("guest_door_step_forward_p_gain").as_double();
@@ -978,7 +978,9 @@ public:
       // Parse BBox
       int rx = 0, ry = 0, rw = 0, rh = 0;
       std::string bbox_str = item.substr(colon + 1, bar1 - colon - 1);
-      std::sscanf(bbox_str.c_str(), "%d,%d,%d,%d", &rx, &ry, &rw, &rh);
+      const bool parsed_bbox =
+        (std::sscanf(bbox_str.c_str(), "%d,%d,%d,%d", &rx, &ry, &rw, &rh) == 4) && (rw > 0);
+      const double bbox_cx = parsed_bbox ? (static_cast<double>(rx) + static_cast<double>(rw) * 0.5) : 0.0;
 
       // Parse 3D coords
       const auto bar2 = item.find('|', bar1 + 1);
@@ -1156,6 +1158,8 @@ public:
         target.angle_err = angle;
         target.dist = dist;
         target.label = label;
+        target.has_bbox = parsed_bbox;
+        target.cx = bbox_cx;
       }
     }
 
@@ -1926,7 +1930,7 @@ public:
 
     publishStatus(
       "Service /receptionist/adjust_guest called: Aligning to guest and adjusting distance to " +
-      std::to_string(guest_door_distance_min_) + "m-" + std::to_string(guest_door_distance_) + "m...");
+      std::to_string(guest_door_distance_) + "m...");
 
     auto get_door_guest_target = [this]() -> PersonTarget {
       std::lock_guard<std::mutex> lock(person_mutex_);
@@ -1993,12 +1997,22 @@ public:
       stopRobot();
     }
 
-    // FASE 2: Penyesuaian Jarak Adaptif Dua Arah (Smart Distance Adjustment)
-    // Target rentang ideal: 0.9m - 1.2m
+    // FASE 2: Penyesuaian Jarak Satu Arah ke Target Parameter (guest_door_distance_)
+    // - Jika awal > target (mis. 1.5m > 1.3m): maju hingga dist < target_dist
+    // - Jika awal < target (mis. 1.1m < 1.3m): mundur hingga dist > target_dist
     auto adjust_dist_start = now();
-    int in_ideal_range_frames = 0;
-    const double target_max = guest_door_distance_;     // 1.2m
-    const double target_min = guest_door_distance_min_; // 0.9m
+    auto last_valid_time = now();
+    int reached_frames = 0;
+    const double target_dist = guest_door_distance_;
+    int move_dir = 0; // +1 = maju (< target_dist), -1 = mundur (> target_dist)
+
+    if (current_target.valid) {
+      if (current_target.dist > target_dist) {
+        move_dir = 1;
+      } else if (current_target.dist < target_dist && current_target.dist > 0.10) {
+        move_dir = -1;
+      }
+    }
 
     while (rclcpp::ok() && is_facing_person_.load()) {
       if ((now() - adjust_dist_start).seconds() > guest_door_timeout_sec_) {
@@ -2009,37 +2023,51 @@ public:
       PersonTarget t = get_door_guest_target();
       if (t.valid) {
         current_target = t;
+        last_valid_time = now();
+        if (move_dir == 0) {
+          if (current_target.dist > target_dist) {
+            move_dir = 1;
+          } else if (current_target.dist < target_dist && current_target.dist > 0.10) {
+            move_dir = -1;
+          } else {
+            break;
+          }
+        }
+      } else if (!current_target.valid) {
+        loop_rate.sleep();
+        continue;
+      } else if ((now() - last_valid_time).seconds() > 1.0) {
+        RCLCPP_WARN(get_logger(), "[ADJUST GUEST] Guest lost during distance adjustment; stopping safely.");
+        break;
       }
 
       const double dist = current_target.dist;
+      const bool reached = (move_dir > 0)
+        ? (dist < target_dist)
+        : ((move_dir < 0) ? (dist > target_dist) : true);
 
-      // Cek apakah sudah berada di rentang ideal (0.9m - 1.2m)
-      if (dist >= target_min && dist <= target_max) {
-        in_ideal_range_frames++;
-        if (in_ideal_range_frames >= 3) {
-          break; // Stabil di zona ideal
+      if (reached) {
+        reached_frames++;
+        if (reached_frames >= 2) {
+          break;
         }
       } else {
-        in_ideal_range_frames = 0;
+        reached_frames = 0;
       }
 
       geometry_msgs::msg::Twist twist;
       twist.linear.y = 0.0;
 
-      if (dist > target_max) {
-        // Tamu berdiri agak jauh (> target_max): Robot maju mendekat secara proporsional
-        const double err = dist - target_max;
+      if (move_dir > 0 && !reached) {
+        const double err = std::max(0.0, dist - target_dist);
         const double max_fwd = std::abs(guest_door_step_forward_speed_);
         const double min_fwd = std::min(std::abs(guest_door_step_forward_min_speed_), max_fwd);
-        double spd = std::clamp(guest_door_step_forward_p_gain_ * err, min_fwd, max_fwd);
-        twist.linear.x = spd;
-      } else if (dist < target_min && dist > 0.10) {
-        // Tamu berdiri terlalu dekat (< target_min): Robot mundur sedikit secara proporsional
-        const double err = target_min - dist;
+        twist.linear.x = std::clamp(guest_door_step_forward_p_gain_ * err, min_fwd, max_fwd);
+      } else if (move_dir < 0 && !reached && dist > 0.10) {
+        const double err = std::max(0.0, target_dist - dist);
         const double max_back = std::abs(guest_door_step_back_speed_);
         const double min_back = std::min(std::abs(guest_door_step_back_min_speed_), max_back);
-        double spd = std::clamp(guest_door_step_back_p_gain_ * err, min_back, max_back);
-        twist.linear.x = -spd;
+        twist.linear.x = -std::clamp(guest_door_step_back_p_gain_ * err, min_back, max_back);
       } else {
         twist.linear.x = 0.0;
       }
@@ -2060,9 +2088,9 @@ public:
     is_facing_person_ = false;
 
     res->success = true;
-    res->message = "Guest alignment and adaptive distance adjustment completed (dist=" +
-                   std::to_string(current_target.dist) + "m, ideal=" +
-                   std::to_string(target_min) + "m-" + std::to_string(target_max) + "m)";
+    res->message = "Guest alignment and distance adjustment completed (dist=" +
+                   std::to_string(current_target.dist) + "m, target=" +
+                   std::to_string(target_dist) + "m)";
     publishStatus(res->message);
     RCLCPP_INFO(get_logger(), "\033[1;36m[RECEPTIONIST]\033[0m\n  Align: %s", res->message.c_str());
   }
@@ -2132,42 +2160,81 @@ public:
       return;
     }
 
-    // FASE 1: Align heading toward guest before moving forward
-    {
+    const double frame_w = camera_width_ > 0 ? static_cast<double>(camera_width_) : 1280.0;
+    const double target_cx = frame_w * 0.5;
+    const double align_tol_px = (frame_w >= 1000.0) ? 12.0 : 6.0;
+
+    auto align_to_center_dot = [&](double timeout_sec, const char * phase_tag) {
       int centered_frames = 0;
       auto align_start_time = now();
-      const double align_timeout = 5.0;
 
       while (rclcpp::ok() && is_facing_person_.load()) {
-        if ((now() - align_start_time).seconds() > align_timeout) {
+        if ((now() - align_start_time).seconds() > timeout_sec) {
+          RCLCPP_WARN(
+            get_logger(),
+            "[APPROACH GUEST %s] Alignment timeout (%.1fs) reached.", phase_tag, timeout_sec);
           break;
         }
         PersonTarget t = get_door_guest_target();
         if (t.valid) {
           current_target = t;
+        } else {
+          centered_frames = 0;
+          geometry_msgs::msg::Twist stop_twist;
+          cmd_vel_pub_->publish(stop_twist);
+          loop_rate.sleep();
+          continue;
         }
-        const double err = current_target.angle_err;
-        if (std::abs(err) <= guest_door_align_tolerance_) {
+
+        bool is_aligned = false;
+        double angular_z = 0.0;
+        if (current_target.has_bbox) {
+          const double err_px_x = current_target.cx - target_cx;
+          if (std::abs(err_px_x) <= align_tol_px) {
+            is_aligned = true;
+          } else {
+            // err_px_x < 0: tamu di kiri titik tengah kamera -> putar kiri (+z)
+            // err_px_x > 0: tamu di kanan titik tengah kamera -> putar kanan (-z)
+            const double w = -0.0018 * err_px_x;
+            const double min_rot = std::min(0.10, face_person_min_speed_);
+            const double spd = std::clamp(std::abs(w), min_rot, face_person_max_speed_);
+            angular_z = (err_px_x < 0.0) ? spd : -spd;
+          }
+        } else {
+          const double err = current_target.angle_err;
+          if (std::abs(err) <= guest_door_align_tolerance_) {
+            is_aligned = true;
+          } else {
+            const double w = face_person_p_gain_ * err;
+            const double spd = std::clamp(std::abs(w), face_person_min_speed_, face_person_max_speed_);
+            angular_z = (err >= 0.0) ? spd : -spd;
+          }
+        }
+
+        if (is_aligned) {
           centered_frames++;
+          geometry_msgs::msg::Twist stop_twist;
+          cmd_vel_pub_->publish(stop_twist);
           if (centered_frames >= 3) {
             break;
           }
-        } else {
-          centered_frames = 0;
+          loop_rate.sleep();
+          continue;
         }
-
-        double w = face_person_p_gain_ * err;
-        double spd = std::clamp(std::abs(w), face_person_min_speed_, face_person_max_speed_);
+        centered_frames = 0;
 
         geometry_msgs::msg::Twist twist;
-        twist.angular.z = (err >= 0.0) ? spd : -spd;
+        twist.angular.z = angular_z;
         cmd_vel_pub_->publish(twist);
         loop_rate.sleep();
       }
       stopRobot();
-    }
+    };
 
-    // FASE 2: Maju perlahan hingga jarak mencapai <= guest_approach_distance_ (0.7m)
+    // FASE 1: Luruskan hadap tepat ke dot titik tengah kamera sebelum maju
+    align_to_center_dot(5.0, "PRE-ALIGN");
+
+    // FASE 2: Maju perlahan hingga jarak mencapai <= guest_approach_distance_ sambil tetap menjaga lurus dot tengah
     auto approach_start = now();
     auto last_valid_time = now();
     int reached_dist_frames = 0;
@@ -2205,23 +2272,37 @@ public:
       const double dist_remaining = std::max(0.0, current_target.dist - guest_approach_distance_);
       const double ratio = std::clamp(dist_remaining / slow_zone, 0.0, 1.0);
       twist.linear.x = min_vx + (max_vx - min_vx) * ratio;
-      if (std::abs(current_target.angle_err) > 0.10) {
+
+      if (current_target.has_bbox) {
+        const double err_px_x = current_target.cx - target_cx;
+        if (std::abs(err_px_x) > align_tol_px) {
+          const double w = -0.0015 * err_px_x;
+          const double spd = std::clamp(std::abs(w), 0.08, 0.25);
+          twist.angular.z = (err_px_x < 0.0) ? spd : -spd;
+        }
+      } else if (std::abs(current_target.angle_err) > 0.10) {
         twist.angular.z = (current_target.angle_err >= 0.0) ? 0.12 : -0.12;
-      } else {
-        twist.angular.z = 0.0;
       }
       cmd_vel_pub_->publish(twist);
       loop_rate.sleep();
     }
 
     stopRobot();
+
+    // FASE 3: Fine-centering akhir ke dot titik tengah kamera setelah mencapai jarak target
+    if (!target_lost) {
+      align_to_center_dot(3.0, "FINAL-ALIGN");
+    }
+
     is_facing_person_ = false;
 
+    const double final_err_px = current_target.has_bbox ? (current_target.cx - target_cx) : 0.0;
     res->success = !target_lost;
     res->message = target_lost
       ? "Stopped approach early: guest lost from view (dist=" + std::to_string(current_target.dist) + "m)"
       : "Guest approach completed (dist=" + std::to_string(current_target.dist) +
-        "m, target=" + std::to_string(guest_approach_distance_) + "m)";
+        "m, target=" + std::to_string(guest_approach_distance_) +
+        "m, err_px=" + std::to_string(static_cast<int>(std::round(final_err_px))) + ")";
     publishStatus(res->message);
     RCLCPP_INFO(get_logger(), "\033[1;36m[RECEPTIONIST]\033[0m\n  Approach: %s", res->message.c_str());
   }
@@ -2701,8 +2782,7 @@ private:
   std::string guest_1_name_topic_{"/vision/guest_1_name"};
   std::string guest_2_name_topic_{"/vision/guest_2_name"};
   double host_seated_max_dist_{3.0};
-  double guest_door_distance_{1.2};
-  double guest_door_distance_min_{0.9};
+  double guest_door_distance_{1.3};
   double guest_door_step_forward_speed_{0.25};
   double guest_door_step_forward_min_speed_{0.10};
   double guest_door_step_forward_p_gain_{0.40};

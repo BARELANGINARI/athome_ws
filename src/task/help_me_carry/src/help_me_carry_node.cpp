@@ -309,6 +309,8 @@ public:
     // Homing Queueing & Search Parameters
     homing_queue_enabled_ = declare_parameter<bool>("homing_queue_enabled", true);
     homing_queue_search_enabled_ = declare_parameter<bool>("homing_queue_search_enabled", true);
+    homing_queue_search_angle_deg_ = declare_parameter<double>("homing_queue_search_angle_deg", 20.0);
+    homing_queue_search_speed_ = std::clamp(declare_parameter<double>("homing_queue_search_speed", 0.32), 0.05, 2.0);
     homing_queue_distance_ = declare_parameter<double>("homing_queue_distance", 1.00);
     homing_queue_resume_distance_ = declare_parameter<double>("homing_queue_resume_distance", 2.00);
     homing_queue_corridor_ = declare_parameter<double>("homing_queue_corridor", 1.20);
@@ -335,6 +337,14 @@ public:
             homing_queue_search_enabled_ = p.as_bool();
             RCLCPP_INFO(get_logger(), "\033[1;33m[PARAM]\033[0m homing_queue_search_enabled diatur menjadi: %s",
               homing_queue_search_enabled_ ? "TRUE (Fungsi search AKTIF)" : "FALSE (Fungsi search MATI)");
+          } else if (p.get_name() == "homing_queue_search_angle_deg") {
+            homing_queue_search_angle_deg_ = std::clamp(p.as_double(), 1.0, 180.0);
+            RCLCPP_INFO(get_logger(), "\033[1;33m[PARAM]\033[0m homing_queue_search_angle_deg diatur menjadi: %.1f deg",
+              homing_queue_search_angle_deg_);
+          } else if (p.get_name() == "homing_queue_search_speed") {
+            homing_queue_search_speed_ = std::clamp(p.as_double(), 0.05, 2.0);
+            RCLCPP_INFO(get_logger(), "\033[1;33m[PARAM]\033[0m homing_queue_search_speed diatur menjadi: %.2f rad/s",
+              homing_queue_search_speed_);
           } else if (p.get_name() == "homing_queue_start_delay") {
             homing_queue_start_delay_ = std::max(0.0, p.as_double());
             RCLCPP_INFO(get_logger(), "\033[1;33m[PARAM]\033[0m homing_queue_start_delay diatur menjadi: %.1f detik",
@@ -3353,7 +3363,6 @@ private:
     rclcpp::Time search_hold_start_time{0, 0, RCL_ROS_TIME};
     rclcpp::Time last_search_time = now();
     bool has_started_following_path = false;
-    const double kSearchSweepAngle = 20.0 * M_PI / 180.0; // 20 derajat (0.349 rad)
     const double kSearchIntervalSec = 5.0; // loop setiap 5 detik sekali
 
     // ── State Machine Escape / Anti-Stuck Avoidance Saat Antri ─────────────
@@ -3380,6 +3389,10 @@ private:
     // Baca ulang konfigurasi terkini dari ROS2 param / yaml saat homing dimulai
     get_parameter("homing_queue_enabled", homing_queue_enabled_);
     get_parameter("homing_queue_search_enabled", homing_queue_search_enabled_);
+    get_parameter("homing_queue_search_angle_deg", homing_queue_search_angle_deg_);
+    homing_queue_search_angle_deg_ = std::clamp(homing_queue_search_angle_deg_, 1.0, 180.0);
+    get_parameter("homing_queue_search_speed", homing_queue_search_speed_);
+    homing_queue_search_speed_ = std::clamp(homing_queue_search_speed_, 0.05, 2.0);
     get_parameter("homing_queue_start_delay", homing_queue_start_delay_);
     get_parameter("homing_queue_distance", homing_queue_distance_);
     get_parameter("homing_queue_resume_distance", homing_queue_resume_distance_);
@@ -3395,11 +3408,13 @@ private:
 
     RCLCPP_INFO(
       get_logger(),
-      "[Homing] Loop monitoring aktif | queue_enabled=%s | search_enabled=%s | start_delay=%.1fs | "
+      "[Homing] Loop monitoring aktif | queue_enabled=%s | search_enabled=%s | search_angle=%.1fdeg | search_speed=%.2frad/s | start_delay=%.1fs | "
       "stop_dist=%.2fm | resume_dist=%.2fm | corridor=%.2fm | max_detect=%.2fm | "
       "wait_dur=%.1fs | crawl=%.2fm/s",
       homing_queue_enabled_ ? "true" : "false",
       homing_queue_search_enabled_ ? "true" : "false",
+      homing_queue_search_angle_deg_,
+      homing_queue_search_speed_,
       homing_queue_start_delay_,
       homing_queue_distance_, homing_queue_resume_distance_,
       homing_queue_corridor_, homing_queue_max_detect_dist_,
@@ -3954,26 +3969,35 @@ private:
             search_center_yaw = get_robot_heading();
             RCLCPP_INFO(
               get_logger(),
-              "\033[1;35m[Homing Queue Search]\033[0m Interval 5s tercapai! Memulai sweep search antrian (~20 deg kiri & kanan di tempat)...");
+              "\033[1;35m[Homing Queue Search]\033[0m Interval 5s tercapai! Memulai sweep search antrian (~%.1f deg kiri & kanan di tempat)...",
+              homing_queue_search_angle_deg_);
           }
         }
 
         // 4. Eksekusi gerakan sweep pencarian jika search aktif
         if (search_state != QueueSearchState::INACTIVE) {
           const double cur_yaw = get_robot_heading();
+          const double search_sweep_angle = homing_queue_search_angle_deg_ * M_PI / 180.0;
+          const double max_search_wz = homing_queue_search_speed_;
+          const double min_search_wz = std::min(0.12, max_search_wz);
+          auto compute_search_wz = [max_search_wz, min_search_wz](double err) {
+            double wz = std::clamp(1.20 * err, -max_search_wz, max_search_wz);
+            if (std::abs(wz) < min_search_wz) {
+              wz = (err > 0.0) ? min_search_wz : -min_search_wz;
+            }
+            return wz;
+          };
           geometry_msgs::msg::Twist search_twist;
 
           if (search_state == QueueSearchState::SWEEP_LEFT) {
-            const double target_left = normalize_angle(search_center_yaw + kSearchSweepAngle);
+            const double target_left = normalize_angle(search_center_yaw + search_sweep_angle);
             const double err = normalize_angle(target_left - cur_yaw);
             if (std::abs(err) <= 0.05) {
               search_state = QueueSearchState::HOLD_LEFT;
               search_hold_start_time = now();
               cmd_vel_pub_->publish(search_twist); // stop sejenak
             } else {
-              double wz = std::clamp(1.20 * err, -0.32, 0.32);
-              if (std::abs(wz) < 0.12) wz = (err > 0.0) ? 0.12 : -0.12;
-              search_twist.angular.z = wz;
+              search_twist.angular.z = compute_search_wz(err);
               cmd_vel_pub_->publish(search_twist);
             }
             rate.sleep();
@@ -3988,16 +4012,14 @@ private:
             continue;
 
           } else if (search_state == QueueSearchState::SWEEP_RIGHT) {
-            const double target_right = normalize_angle(search_center_yaw - kSearchSweepAngle);
+            const double target_right = normalize_angle(search_center_yaw - search_sweep_angle);
             const double err = normalize_angle(target_right - cur_yaw);
             if (std::abs(err) <= 0.05) {
               search_state = QueueSearchState::HOLD_RIGHT;
               search_hold_start_time = now();
               cmd_vel_pub_->publish(search_twist); // stop sejenak
             } else {
-              double wz = std::clamp(1.20 * err, -0.32, 0.32);
-              if (std::abs(wz) < 0.12) wz = (err > 0.0) ? 0.12 : -0.12;
-              search_twist.angular.z = wz;
+              search_twist.angular.z = compute_search_wz(err);
               cmd_vel_pub_->publish(search_twist);
             }
             rate.sleep();
@@ -4022,9 +4044,7 @@ private:
                 get_logger(),
                 "\033[1;35m[Homing Queue Search]\033[0m Sweep search selesai (belum ada antrian). Melanjutkan path Nav2.");
             } else {
-              double wz = std::clamp(1.20 * err, -0.32, 0.32);
-              if (std::abs(wz) < 0.12) wz = (err > 0.0) ? 0.12 : -0.12;
-              search_twist.angular.z = wz;
+              search_twist.angular.z = compute_search_wz(err);
               cmd_vel_pub_->publish(search_twist);
             }
             rate.sleep();
@@ -4932,6 +4952,8 @@ private:
   std::atomic<bool> is_homing_queuing_{false};
   bool homing_queue_enabled_{true};
   bool homing_queue_search_enabled_{true};
+  double homing_queue_search_angle_deg_{20.0};
+  double homing_queue_search_speed_{0.32};
   double homing_queue_distance_{1.00};
   double homing_queue_resume_distance_{1.80};
   double homing_queue_corridor_{1.20};
