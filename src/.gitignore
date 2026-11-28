@@ -1,2 +1,6 @@
 # Catatan pribadi / Obsidian (tidak di-push ke GitHub)
 Jurnal Program.md
+
+# Auto-downloaded large ONNX models (>100MB, fetched by CMake/install_hair_models.sh)
+athome_vision/models/receptionist/segformer_face_parsing.onnx
+athome_vision/models/receptionist/clip_vision_hairstyle.onnx

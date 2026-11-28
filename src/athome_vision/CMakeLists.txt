@@ -108,6 +108,19 @@ if(NOT EXISTS "${ARCFACE_MODEL_PATH}")
   endif()
 endif()
 
+set(HAIR_SEG_MODEL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/models/receptionist/segformer_face_parsing.onnx")
+set(HAIR_STYLE_MODEL_PATH "${CMAKE_CURRENT_SOURCE_DIR}/models/receptionist/clip_vision_hairstyle.onnx")
+if(NOT EXISTS "${HAIR_SEG_MODEL_PATH}" OR NOT EXISTS "${HAIR_STYLE_MODEL_PATH}")
+  message(STATUS "Hair models not found, running install_hair_models.sh...")
+  execute_process(
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/install_hair_models.sh"
+    RESULT_VARIABLE _hair_res
+  )
+  if(NOT _hair_res EQUAL 0)
+    message(WARNING "Failed to auto-install hair models. Run src/athome_vision/scripts/install_hair_models.sh manually.")
+  endif()
+endif()
+
 install(DIRECTORY launch/ DESTINATION share/${PROJECT_NAME}/launch)
 install(DIRECTORY config/ DESTINATION share/${PROJECT_NAME}/config)
 install(DIRECTORY models/ DESTINATION share/${PROJECT_NAME}/models)

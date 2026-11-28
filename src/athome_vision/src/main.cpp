@@ -912,6 +912,42 @@ public:
     return hair_.load(path, err);
   }
 
+  bool loadHairSeg(const std::string & path, std::string * err = nullptr)
+  {
+    return hair_seg_.load(path, err);
+  }
+
+  bool loadHairStyle(
+    const std::string & path, const std::string & embeds_path, std::string * err = nullptr)
+  {
+    hair_style_embeds_.clear();
+    std::ifstream ifs(embeds_path);
+    if (!ifs.is_open()) {
+      if (err) *err = "Failed to open hairstyle text embeds: " + embeds_path;
+      return false;
+    }
+    std::string line;
+    while (std::getline(ifs, line)) {
+      if (line.empty()) continue;
+      std::istringstream iss(line);
+      std::string label;
+      if (!(iss >> label)) continue;
+      std::vector<float> vec;
+      float val = 0.0f;
+      while (iss >> val) {
+        vec.push_back(val);
+      }
+      if (!vec.empty()) {
+        hair_style_embeds_.emplace_back(label, std::move(vec));
+      }
+    }
+    if (hair_style_embeds_.empty()) {
+      if (err) *err = "Empty hairstyle text embeds: " + embeds_path;
+      return false;
+    }
+    return hair_style_.load(path, err);
+  }
+
   bool is_arcface_{false};
 
   bool loadFace(const std::string & path, std::string * err = nullptr)
@@ -1466,6 +1502,270 @@ public:
     if (h >= 15.0 && h <= 35.0 && s > 50.0 && v > 120.0) return "blond hair";
     if (h >= 8.0 && h <= 30.0 && v <= 120.0) return "brown hair";
     return "dark hair";
+  }
+
+  std::string hairLength(
+    const cv::Mat & bgr, const cv::Rect & bbox,
+    const std::vector<sl::float2> & kpt = {})
+  {
+    if (bgr.empty() || bbox.width <= 0 || bbox.height <= 0) return "";
+
+    if (hair_seg_.ready()) {
+      const cv::Rect img_bounds(0, 0, bgr.cols, bgr.rows);
+      const int roi_w = std::max(32, static_cast<int>(bbox.width * 0.85f));
+      const int roi_h = std::max(32, static_cast<int>(bbox.height * 0.55f));
+      const int roi_x = bbox.x + (bbox.width - roi_w) / 2;
+      const int roi_y = std::max(0, bbox.y - static_cast<int>(bbox.height * 0.05f));
+      const cv::Rect seg_roi = cv::Rect(roi_x, roi_y, roi_w, roi_h) & img_bounds;
+      if (seg_roi.area() >= 256) {
+        cv::Mat resized;
+        cv::resize(bgr(seg_roi), resized, cv::Size(512, 512));
+        cv::cvtColor(resized, resized, cv::COLOR_BGR2RGB);
+        cv::Mat blob(1, 3 * 512 * 512, CV_32F);
+        float * dst = blob.ptr<float>();
+        constexpr float mean[3] = {0.485f, 0.456f, 0.406f};
+        constexpr float stdv[3] = {0.229f, 0.224f, 0.225f};
+        const int plane = 512 * 512;
+        for (int r = 0; r < 512; ++r) {
+          const cv::Vec3b * row = resized.ptr<cv::Vec3b>(r);
+          for (int c = 0; c < 512; ++c) {
+            const int idx = r * 512 + c;
+            dst[0 * plane + idx] = (row[c][0] / 255.0f - mean[0]) / stdv[0];
+            dst[1 * plane + idx] = (row[c][1] / 255.0f - mean[1]) / stdv[1];
+            dst[2 * plane + idx] = (row[c][2] / 255.0f - mean[2]) / stdv[2];
+          }
+        }
+        std::array<int64_t, 4> shape{1, 3, 512, 512};
+        std::vector<Ort::Value> outputs = hair_seg_.run(blob, shape);
+        if (!outputs.empty()) {
+          const auto out_shape = outputs.front().GetTensorTypeAndShapeInfo().GetShape();
+          if (out_shape.size() == 4 && out_shape[1] >= 14) {
+            const int C = static_cast<int>(out_shape[1]);
+            const int H = static_cast<int>(out_shape[2]);
+            const int W = static_cast<int>(out_shape[3]);
+            const int hw = H * W;
+            const float * logits = outputs.front().GetTensorData<float>();
+            int hair_count = 0;
+            int face_bottom_r = -1;
+            int cloth_top_r = H;
+            std::vector<int> hair_rows;
+            hair_rows.reserve(hw / 4);
+            for (int r = 0; r < H; ++r) {
+              for (int c = 0; c < W; ++c) {
+                const int rc = r * W + c;
+                int best_cls = 0;
+                float best_val = logits[rc];
+                for (int ch = 1; ch < C; ++ch) {
+                  const float v = logits[ch * hw + rc];
+                  if (v > best_val) {
+                    best_val = v;
+                    best_cls = ch;
+                  }
+                }
+                if (best_cls == 13) {  // CelebAMask-HQ / SegFormer hair class
+                  hair_count++;
+                  hair_rows.push_back(r);
+                } else if (best_cls == 1 || best_cls == 10 || best_cls == 11 || best_cls == 12) {
+                  face_bottom_r = std::max(face_bottom_r, r);
+                } else if (best_cls == 18) {
+                  cloth_top_r = std::min(cloth_top_r, r);
+                }
+              }
+            }
+            if (hair_count < 25) {
+              return "bald";
+            }
+            if (!hair_rows.empty() && face_bottom_r >= 0) {
+              std::sort(hair_rows.begin(), hair_rows.end());
+              const int hair_p95_r = hair_rows[static_cast<size_t>(hair_rows.size() * 0.95)];
+              if ((cloth_top_r < H && hair_p95_r >= cloth_top_r + 6) ||
+                  (hair_p95_r - face_bottom_r >= 18))
+              {
+                return "long";
+              }
+              if (hair_p95_r >= face_bottom_r + 4) {
+                return "medium";
+              }
+              return "short";
+            }
+          }
+        }
+      }
+    }
+
+    cv::Point2f eye_left, eye_right, nose;
+    cv::Rect crown_roi;
+    float head_cx = bbox.x + bbox.width * 0.5f;
+    float eye_dist = bbox.width * 0.14f;
+    float jaw_y = bbox.y + bbox.height * 0.16f;
+    float shoulder_y = bbox.y + bbox.height * 0.28f;
+
+    if (faceDetectorReady()) {
+      DetectedFace df = detectFace(bgr, bbox);
+      if (df.valid && df.score >= 0.45f) {
+        eye_dist = std::max(8.0f, std::hypot(df.left_eye.x - df.right_eye.x, df.left_eye.y - df.right_eye.y));
+        head_cx = (df.right_eye.x + df.left_eye.x) * 0.5f;
+        const float eye_y = std::min(df.right_eye.y, df.left_eye.y);
+        crown_roi = cv::Rect(
+          static_cast<int>(head_cx - eye_dist * 0.75f),
+          static_cast<int>(eye_y - eye_dist * 1.35f),
+          std::max(10, static_cast<int>(eye_dist * 1.5f)),
+          std::max(10, static_cast<int>(eye_dist * 1.0f)));
+        jaw_y = eye_y + eye_dist * 1.45f;
+        shoulder_y = eye_y + eye_dist * 2.75f;
+      }
+    }
+    if (crown_roi.empty() && faceLandmarks(kpt, eye_left, eye_right, nose)) {
+      eye_dist = std::max(8.0f, std::hypot(eye_right.x - eye_left.x, eye_right.y - eye_left.y));
+      head_cx = (eye_left.x + eye_right.x) * 0.5f;
+      const float eye_y = std::min(eye_left.y, eye_right.y);
+      crown_roi = cv::Rect(
+        static_cast<int>(head_cx - eye_dist * 0.75f),
+        static_cast<int>(eye_y - eye_dist * 1.35f),
+        std::max(10, static_cast<int>(eye_dist * 1.5f)),
+        std::max(10, static_cast<int>(eye_dist * 1.0f)));
+      jaw_y = eye_y + eye_dist * 1.45f;
+      shoulder_y = eye_y + eye_dist * 2.75f;
+    }
+    if (crown_roi.empty()) {
+      crown_roi = cv::Rect(
+        bbox.x + static_cast<int>(bbox.width * 0.325f),
+        bbox.y + static_cast<int>(bbox.height * 0.02f),
+        std::max(6, static_cast<int>(bbox.width * 0.35f)),
+        std::max(6, static_cast<int>(bbox.height * 0.12f)));
+    }
+
+    const cv::Rect img_bounds(0, 0, bgr.cols, bgr.rows);
+    crown_roi &= img_bounds;
+    if (crown_roi.area() < 16) return "";
+
+    cv::Mat crown_hsv;
+    cv::cvtColor(bgr(crown_roi), crown_hsv, cv::COLOR_BGR2HSV);
+    double sum_h = 0.0, sum_s = 0.0, sum_v = 0.0;
+    int valid_crown = 0;
+    for (int r = 0; r < crown_hsv.rows; ++r) {
+      const cv::Vec3b * row = crown_hsv.ptr<cv::Vec3b>(r);
+      for (int c = 0; c < crown_hsv.cols; ++c) {
+        const cv::Vec3b & p = row[c];
+        if (p[2] > 190 && p[1] < 35) continue;
+        sum_h += p[0];
+        sum_s += p[1];
+        sum_v += p[2];
+        valid_crown++;
+      }
+    }
+    if (valid_crown < 8) return "";
+    const double hair_h = sum_h / valid_crown;
+    const double hair_s = sum_s / valid_crown;
+    const double hair_v = sum_v / valid_crown;
+
+    auto matchSideZone = [&](const cv::Rect & zone_raw) -> double {
+      cv::Rect zone = zone_raw & img_bounds;
+      if (zone.area() < 12) return 0.0;
+      cv::Mat z_hsv;
+      cv::cvtColor(bgr(zone), z_hsv, cv::COLOR_BGR2HSV);
+      int matched = 0, total = 0;
+      for (int r = 0; r < z_hsv.rows; ++r) {
+        const cv::Vec3b * row = z_hsv.ptr<cv::Vec3b>(r);
+        for (int c = 0; c < z_hsv.cols; ++c) {
+          const cv::Vec3b & p = row[c];
+          if (p[2] > 200 && p[1] < 35) continue;
+          total++;
+          const double dh = std::min(std::abs(p[0] - hair_h), 180.0 - std::abs(p[0] - hair_h));
+          const double dv = std::abs(p[2] - hair_v);
+          const double ds = std::abs(p[1] - hair_s);
+          if ((hair_v < 70.0 && p[2] < 80) || (dh < 18.0 && dv < 55.0 && ds < 70.0)) {
+            matched++;
+          }
+        }
+      }
+      return (total >= 8) ? (static_cast<double>(matched) / total) : 0.0;
+    };
+
+    const int side_w = std::max(8, static_cast<int>(eye_dist * 0.85f));
+    const int side_h = std::max(8, static_cast<int>(shoulder_y - jaw_y));
+    const int left_x = static_cast<int>(head_cx - eye_dist * 1.45f);
+    const int right_x = static_cast<int>(head_cx + eye_dist * 0.60f);
+    const int mid_y = static_cast<int>(jaw_y);
+    const int low_y = static_cast<int>(jaw_y + side_h * 0.5f);
+
+    const double mid_ratio = std::max(
+      matchSideZone(cv::Rect(left_x, mid_y, side_w, side_h / 2)),
+      matchSideZone(cv::Rect(right_x, mid_y, side_w, side_h / 2)));
+    const double low_ratio = std::max(
+      matchSideZone(cv::Rect(left_x, low_y, side_w, side_h / 2)),
+      matchSideZone(cv::Rect(right_x, low_y, side_w, side_h / 2)));
+
+    if (low_ratio >= 0.28) return "long";
+    if (mid_ratio >= 0.22) return "medium";
+    return "short";
+  }
+
+  std::string hairStyle(
+    const cv::Mat & bgr, const cv::Rect & bbox,
+    const std::vector<sl::float2> & kpt = {})
+  {
+    if (!hair_style_.ready() || hair_style_embeds_.empty() ||
+        bgr.empty() || bbox.width <= 0 || bbox.height <= 0)
+    {
+      return "";
+    }
+    cv::Rect roi = faceRegion(bbox, kpt, bgr.cols, bgr.rows);
+    if (roi.empty()) return "";
+    const int pad_x = static_cast<int>(roi.width * 0.35f);
+    const int pad_y = static_cast<int>(roi.height * 0.40f);
+    roi = cv::Rect(
+      roi.x - pad_x, roi.y - pad_y,
+      roi.width + 2 * pad_x, roi.height + 2 * pad_y) & cv::Rect(0, 0, bgr.cols, bgr.rows);
+    if (roi.area() < 256) return "";
+
+    cv::Mat resized;
+    cv::resize(bgr(roi), resized, cv::Size(224, 224));
+    cv::cvtColor(resized, resized, cv::COLOR_BGR2RGB);
+    cv::Mat blob(1, 3 * 224 * 224, CV_32F);
+    float * dst = blob.ptr<float>();
+    constexpr float mean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
+    constexpr float stdv[3] = {0.26862954f, 0.26130258f, 0.27577711f};
+    const int plane = 224 * 224;
+    for (int r = 0; r < 224; ++r) {
+      const cv::Vec3b * row = resized.ptr<cv::Vec3b>(r);
+      for (int c = 0; c < 224; ++c) {
+        const int idx = r * 224 + c;
+        dst[0 * plane + idx] = (row[c][0] / 255.0f - mean[0]) / stdv[0];
+        dst[1 * plane + idx] = (row[c][1] / 255.0f - mean[1]) / stdv[1];
+        dst[2 * plane + idx] = (row[c][2] / 255.0f - mean[2]) / stdv[2];
+      }
+    }
+
+    std::array<int64_t, 4> shape{1, 3, 224, 224};
+    std::vector<Ort::Value> outputs = hair_style_.run(blob, shape);
+    if (outputs.empty()) return "";
+    const auto out_shape = outputs.front().GetTensorTypeAndShapeInfo().GetShape();
+    if (out_shape.size() < 2 || out_shape[1] <= 0) return "";
+    const int dim = static_cast<int>(out_shape[1]);
+    const float * raw = outputs.front().GetTensorData<float>();
+    float norm = 0.0f;
+    for (int d = 0; d < dim; ++d) norm += raw[d] * raw[d];
+    norm = std::sqrt(norm) + 1e-8f;
+
+    std::vector<float> logits(hair_style_embeds_.size(), 0.0f);
+    for (size_t k = 0; k < hair_style_embeds_.size(); ++k) {
+      const auto & te = hair_style_embeds_[k].second;
+      const int n = std::min(dim, static_cast<int>(te.size()));
+      float dot = 0.0f;
+      for (int d = 0; d < n; ++d) dot += (raw[d] / norm) * te[static_cast<size_t>(d)];
+      logits[k] = dot * 100.0f;
+    }
+    std::vector<float> probs;
+    softmax(logits.data(), static_cast<int>(logits.size()), probs);
+    size_t best_idx = 0;
+    for (size_t k = 1; k < probs.size(); ++k) {
+      if (probs[k] > probs[best_idx]) best_idx = k;
+    }
+    if (probs[best_idx] >= 0.28f) {
+      return hair_style_embeds_[best_idx].first;
+    }
+    return "";
   }
 
   GenderPrediction predictGenderDetailed(
@@ -2214,8 +2514,9 @@ private:
     for (int i = 0; i < count; ++i) probs[static_cast<size_t>(i)] /= sum;
   }
 
-  OrtModel gender_, color_, hair_, face_;
+  OrtModel gender_, color_, hair_, face_, hair_seg_, hair_style_;
   std::vector<std::string> color_labels_, hair_labels_;
+  std::vector<std::pair<std::string, std::vector<float>>> hair_style_embeds_;
   bool gender_nhwc_{true};
   bool gender_is_genderage_{false};
   int gender_input_size_{224};
@@ -3129,6 +3430,29 @@ void ZedNode::loadModels()
         RCLCPP_WARN(get_logger(), "Hair model unavailable, using HSV: %s", err.c_str());
       }
     }
+    {
+      const std::string seg_path = resolvePath("models/receptionist/segformer_face_parsing.onnx");
+      if (!seg_path.empty() && std::filesystem::exists(seg_path)) {
+        std::string err;
+        if (analyzer_.loadHairSeg(seg_path, &err)) {
+          RCLCPP_INFO(get_logger(), "Hair segmentation model loaded: %s", seg_path.c_str());
+        } else {
+          RCLCPP_WARN(get_logger(), "Hair segmentation load error: %s", err.c_str());
+        }
+      }
+      const std::string style_path = resolvePath("models/receptionist/clip_vision_hairstyle.onnx");
+      const std::string embeds_path = resolvePath("models/receptionist/hairstyle_text_embeds.txt");
+      if (!style_path.empty() && std::filesystem::exists(style_path) &&
+          !embeds_path.empty() && std::filesystem::exists(embeds_path))
+      {
+        std::string err;
+        if (analyzer_.loadHairStyle(style_path, embeds_path, &err)) {
+          RCLCPP_INFO(get_logger(), "CLIP hairstyle model loaded: %s", style_path.c_str());
+        } else {
+          RCLCPP_WARN(get_logger(), "CLIP hairstyle load error: %s", err.c_str());
+        }
+      }
+    }
     bool face_loaded = false;
     if (!face_path.empty()) {
       std::string err;
@@ -3835,9 +4159,16 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
       if (i == 0 || !pending_register_name_.empty() || !registered_persons_.empty()) {
         static std::unordered_map<int, std::string> hair_cache;
         if (run_attr_infer) {
-          const std::string h = analyzer_.hairColor(bgr, e.bbox, kpt2d);
-          if (!h.empty()) {
-            hair_cache[e.id] = h;
+          std::string h = analyzer_.hairColor(bgr, e.bbox, kpt2d);
+          const std::string h_len = analyzer_.hairLength(bgr, e.bbox, kpt2d);
+          const std::string h_style = analyzer_.hairStyle(bgr, e.bbox, kpt2d);
+          if (h_len == "bald" || h_style == "bald") {
+            hair_cache[e.id] = "bald hair";
+          } else if (!h.empty()) {
+            std::string prefix;
+            if (!h_len.empty() && h.find(h_len) == std::string::npos) prefix += h_len + " ";
+            if (!h_style.empty() && h.find(h_style) == std::string::npos) prefix += h_style + " ";
+            hair_cache[e.id] = prefix + h;
           }
         }
         auto hit = hair_cache.find(e.id);
@@ -4362,8 +4693,8 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
                 : (is_host_prof && entries[i].range_m >= 1.3 ? std::max(th, 0.38f) : effective_claim_th));
           if (entries[i].is_sitting || entries[i].range_m > 1.6) {
             req_claim_th = attr_matches
-              ? std::max(0.28f, th - 0.10f)
-              : std::max(0.32f, th - 0.06f);
+              ? std::max(0.38f, th)
+              : std::max(0.42f, th + 0.04f);
           }
           if (f_sim < req_claim_th) {
             veto = true; // Klaim identitas baru butuh keyakinan wajah >= req_claim_th
@@ -4372,7 +4703,7 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
               prof.name.c_str(), f_sim, req_claim_th);
           } else if (other_best >= th) {
             // Jaga margin minimum agar dua orang yang duduk tidak mudah tertukar
-            const float req_margin = attr_matches ? 0.03f : ((entries[i].is_sitting || entries[i].range_m >= 1.4) ? 0.05f : 0.08f);
+            const float req_margin = attr_matches ? 0.05f : 0.08f;
             if (face_margin < req_margin) {
               veto = true; // Wajah ambigu antara dua profil -> jangan tebak nama baru
             }
@@ -4398,19 +4729,19 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
                                  prof.gender == entry_feats[i].gender;
           const bool strong_attr_match = cloth_ok && pants_ok && gender_ok;
 
-          if (!strong_attr_match && !entries[i].is_sitting) {
+          if (!strong_attr_match) {
             veto = true;
           }
         }
       }
 
-      // Penalti konflik warna baju & gender (hard veto hanya jika berdiri & klaim baru multi-profil tanpa wajah kuat)
+      // Penalti konflik warna baju & gender (hard veto pada klaim baru multi-profil tanpa wajah kuat, termasuk saat duduk)
       float attr_penalty = 0.0f;
       if (!prof.clothing_color.empty() && !entry_feats[i].shirt_color.empty() &&
           prof.clothing_color != entry_feats[i].shirt_color &&
           (!has_face || f_sim < strong_th || face_margin < 0.10f))
       {
-        if (!has_continuity && registered_persons_.size() >= 2 && !has_face && !entries[i].is_sitting) {
+        if (!has_continuity && registered_persons_.size() >= 2 && !has_face) {
           veto = true;
         } else {
           attr_penalty += 0.20f;
@@ -4426,7 +4757,7 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
           prof.gender != entry_feats[i].gender &&
           (!has_face || f_sim < strong_th || face_margin < 0.10f))
       {
-        if (!has_continuity && registered_persons_.size() >= 2 && !has_face && !entries[i].is_sitting) {
+        if (!has_continuity && registered_persons_.size() >= 2 && !has_face) {
           veto = true;
         } else {
           attr_penalty += 0.15f;
