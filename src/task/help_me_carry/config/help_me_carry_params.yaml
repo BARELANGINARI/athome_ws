@@ -129,8 +129,9 @@ help_me_carry_orchestrator:
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
 
 # =============================================================
-# 10. VISION (BAG DETECTION)
+# 10. VISION (BAG & PERSON DETECTION)
 # =============================================================
 vision:
   ros__parameters:
     bag_conf: 0.17                            # Confidence threshold deteksi tas
+    person_max_dist: 3.0                      # Jarak maks deteksi orang (m)
