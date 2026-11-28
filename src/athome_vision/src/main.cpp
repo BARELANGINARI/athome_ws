@@ -3895,10 +3895,10 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
       const double dist_diff = std::hypot(cand.x - pred_x, cand.y - pred_y);
       if (dist_diff > effective_max_dist) continue;
 
-      // Tolak kandidat yang memotong jalur di depan operator (lebih dekat ke kamera atau bergeser menyamping mendadak)
-      if (!is_same_zed_id && pred_x > 0.8) {
+      // Tolak kandidat yang memotong jalur mendadak di depan operator (hanya saat jeda singkat dt < 1.0s)
+      if (!is_same_zed_id && dt < 1.0 && pred_x > 0.8) {
         if (cand.x < pred_x - 0.35) continue;
-        if (dt < 1.5 && std::abs(cand.y - pred_y) > 0.45) continue;
+        if (std::abs(cand.y - pred_y) > 0.45) continue;
       }
 
       double color_penalty = 0.0;
@@ -3910,8 +3910,8 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
         const double ds = std::abs(cand_hsv[1] - op_mem_.torso_hsv[1]);
         const double dv = std::abs(cand_hsv[2] - op_mem_.torso_hsv[2]);
         color_penalty = (dh / 90.0) * 0.8 + (ds / 255.0) * 0.5 + (dv / 255.0) * 0.4;
-        // Cek warna baju tetap aktif bahkan saat ZED ID sama (anti ID-swap ZED)
-        const double color_reject_thresh = is_same_zed_id ? 0.55 : 0.48;
+        // Cek warna baju tetap ketat terutama saat ID berubah (anti ID-swap ke orang lain)
+        const double color_reject_thresh = is_same_zed_id ? 0.45 : 0.35;
         if (color_penalty > color_reject_thresh) {
           continue;
         }
@@ -3958,8 +3958,9 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
       op_mem_.x = op.x;
       op_mem_.y = op.y;
     }
+    const double seen_dt = (current_time - op_mem_.last_seen).seconds();
     op_mem_.last_seen = current_time;
-    if ((!id_switched && matched_color_penalty <= 0.40) || !op_mem_.has_color) {
+    if ((!id_switched && seen_dt < 0.3 && matched_color_penalty <= 0.25) || !op_mem_.has_color) {
       const cv::Scalar hsv = zed_vision::extractTorsoColor(bgr, op.bbox);
       op_mem_.torso_hsv = op_mem_.has_color ? (0.85 * op_mem_.torso_hsv + 0.15 * hsv) : hsv;
       op_mem_.has_color = true;

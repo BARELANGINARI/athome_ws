@@ -848,9 +848,58 @@ private:
       // 3. If no target locked or lost for too long (> max_lost_time_):
       const double time_since_seen = now().seconds() - last_seen_sec_;
       if (target_it == candidates.end() && (!kf_.is_initialized() || locked_person_id_ < 0 || time_since_seen > max_lost_time_)) {
-        target_it = std::find_if(candidates.begin(), candidates.end(), [](const Candidate & c) {
-          return c.is_operator;
+        target_it = std::find_if(candidates.begin(), candidates.end(), [&](const Candidate & c) {
+          if (!c.is_operator) {
+            return false;
+          }
+          if (has_locked_once_ && has_last_operator_map_pose_ && has_map_tf) {
+            const double cand_yaw = ryaw + c.bearing;
+            const double cand_map_x = rx + c.dist * std::cos(cand_yaw);
+            const double cand_map_y = ry + c.dist * std::sin(cand_yaw);
+            const double map_dist = std::hypot(
+              cand_map_x - last_operator_map_x_, cand_map_y - last_operator_map_y_);
+            if (map_dist > 1.5) {
+              RCLCPP_WARN_THROTTLE(
+                get_logger(), *get_clock(), 1000,
+                "[FOLLOW] Rejecting operator candidate (map_dist=%.2f m > 1.50 m from last operator map pose)",
+                map_dist);
+              return false;
+            }
+          }
+          return true;
         });
+        if (target_it == candidates.end() && is_seeking_last_map_ && has_last_operator_map_pose_ && has_map_tf) {
+          // Blocker has cleared and robot is seeking last operator map pose:
+          // allow position-based re-lock (<= 1.5 m from last map pose) even if vision labeled as person:
+          double best_map_dist = 1.5;
+          for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+            const double cand_yaw = ryaw + it->bearing;
+            const double cand_map_x = rx + it->dist * std::cos(cand_yaw);
+            const double cand_map_y = ry + it->dist * std::sin(cand_yaw);
+            const double map_dist = std::hypot(
+              cand_map_x - last_operator_map_x_, cand_map_y - last_operator_map_y_);
+            if (map_dist <= best_map_dist) {
+              best_map_dist = map_dist;
+              target_it = it;
+            }
+          }
+          // If robot already reached near last map pose (<= 1.0 m) and operator walked slightly ahead,
+          // re-lock to the closest person directly in front along the heading.
+          if (target_it == candidates.end()) {
+            const double dist_to_last_map = std::hypot(
+              last_operator_map_x_ - rx, last_operator_map_y_ - ry);
+            if (dist_to_last_map <= 1.0) {
+              double best_front_dist = 2.5;
+              for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+                if (std::abs(it->bearing) < 0.70 && it->dist <= best_front_dist) {
+                  best_front_dist = it->dist;
+                  target_it = it;
+                }
+              }
+            }
+          }
+        }
+
         if (target_it == candidates.end()) {
           // Only fall back to non-operator closest person if strict_id_lock_ is disabled
           // or we have never locked onto an operator yet in this follow session.
@@ -882,6 +931,7 @@ private:
         kf_.updateZED(target_it->rel_x, target_it->rel_y);
         person_matched = true;
         is_predicting = false;
+        is_seeking_last_map_ = false;
         has_locked_once_ = true;
         rel_x = kf_.x();
         rel_y = kf_.y();
@@ -1143,33 +1193,36 @@ private:
     if (!person_matched) {
       const double elapsed = now().seconds() - last_seen_sec_;
       const double seek_timeout = std::max(max_lost_time_ + 5.0, 8.0);
-      // DEAD-RECKONING: Track Kalman Filter prediction during short occlusion!
-      if (kf_.is_initialized() && elapsed <= occlusion_timeout_) {
-        person_matched = true;
-        is_predicting = true;
-        rel_x = kf_.x();
-        rel_y = kf_.y();
-        raw_dist = std::hypot(rel_x, rel_y);
-        raw_bearing = std::atan2(rel_y, rel_x);
-        std_msgs::msg::String status_msg;
-        status_msg.data = "PREDICTING";
-        follow_status_pub_->publish(status_msg);
-      } else if (has_locked_once_ && has_last_operator_map_pose_ && has_map_tf && elapsed <= seek_timeout) {
-        // Approach the operator's last known map coordinate (with obstacle avoidance active)
-        const double dx_map = last_operator_map_x_ - rx;
-        const double dy_map = last_operator_map_y_ - ry;
-        const double dist_to_last_map = std::hypot(dx_map, dy_map);
-        if (dist_to_last_map > stop_distance_) {
+      // Wait in place while a non-operator blocker is still visible in front of the camera.
+      if (!non_operator_blocking) {
+        if (kf_.is_initialized() && elapsed <= occlusion_timeout_) {
           person_matched = true;
           is_predicting = true;
-          const double world_bearing = std::atan2(dy_map, dx_map);
-          raw_bearing = normalize_angle(world_bearing - ryaw);
-          raw_dist = dist_to_last_map;
-          rel_x = raw_dist * std::cos(raw_bearing);
-          rel_y = raw_dist * std::sin(raw_bearing);
+          rel_x = kf_.x();
+          rel_y = kf_.y();
+          raw_dist = std::hypot(rel_x, rel_y);
+          raw_bearing = std::atan2(rel_y, rel_x);
           std_msgs::msg::String status_msg;
-          status_msg.data = "SEEKING_LAST_MAP_POSE";
+          status_msg.data = "PREDICTING";
           follow_status_pub_->publish(status_msg);
+        } else if (has_locked_once_ && has_last_operator_map_pose_ && has_map_tf && elapsed <= seek_timeout) {
+          // Blocker has cleared: slowly move to the operator's last known map coordinate
+          is_seeking_last_map_ = true;
+          const double dx_map = last_operator_map_x_ - rx;
+          const double dy_map = last_operator_map_y_ - ry;
+          const double dist_to_last_map = std::hypot(dx_map, dy_map);
+          if (dist_to_last_map > stop_distance_) {
+            person_matched = true;
+            is_predicting = true;
+            const double world_bearing = std::atan2(dy_map, dx_map);
+            raw_bearing = normalize_angle(world_bearing - ryaw);
+            raw_dist = dist_to_last_map;
+            rel_x = raw_dist * std::cos(raw_bearing);
+            rel_y = raw_dist * std::sin(raw_bearing);
+            std_msgs::msg::String status_msg;
+            status_msg.data = "SEEKING_LAST_MAP_POSE";
+            follow_status_pub_->publish(status_msg);
+          }
         }
       }
 
@@ -1561,6 +1614,7 @@ private:
     locked_person_id_ = -1;
     has_locked_once_ = false;
     has_last_operator_map_pose_ = false;
+    is_seeking_last_map_ = false;
     last_operator_map_x_ = 0.0;
     last_operator_map_y_ = 0.0;
     is_following_ = true;
@@ -1592,6 +1646,7 @@ private:
     locked_person_id_ = -1;
     has_locked_once_ = false;
     has_last_operator_map_pose_ = false;
+    is_seeking_last_map_ = false;
     last_operator_map_x_ = 0.0;
     last_operator_map_y_ = 0.0;
     prev_bearing_ = 0.0;
@@ -4922,6 +4977,7 @@ private:
   int locked_person_id_{-1};
   bool has_locked_once_{false};
   bool has_last_operator_map_pose_{false};
+  bool is_seeking_last_map_{false};
   double last_operator_map_x_{0.0};
   double last_operator_map_y_{0.0};
   std::atomic<bool> is_following_{false};
