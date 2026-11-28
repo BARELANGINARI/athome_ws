@@ -3021,9 +3021,11 @@ private:
             ", and interest is " + guest2.interest + ".";
 
           speakAsync(text, [this]() {
+            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
+            return_yaw_only_ = true;
             transitionTo(
-              ReceptionistState::INTRODUCE_G1_TO_G2,
-              "Introduced Guest 2 to Host; introducing guests to each other");
+              ReceptionistState::RETURN_TO_LIVING_ROOM,
+              "Introduced Guest 2 to Host; resetting yaw before introducing Guest 2 to Guest 1");
           });
         };
 
@@ -3095,7 +3097,11 @@ private:
             ", and interest is " + guest2.interest + ".";
 
           speakAsync(text, [this]() {
-            transitionTo(ReceptionistState::INTRODUCE_G2_TO_G1, "Introduced Guest 2 to Guest 1");
+            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G2_TO_G1;
+            return_yaw_only_ = true;
+            transitionTo(
+              ReceptionistState::RETURN_TO_LIVING_ROOM,
+              "Introduced Guest 2 to Guest 1; resetting yaw before introducing Guest 1 to Guest 2");
           });
         });
         break;
@@ -3146,7 +3152,11 @@ private:
             ", and interest is " + guest1.interest + ".";
 
           speakAsync(text, [this]() {
-            transitionTo(ReceptionistState::EVALUATE_SIMILARITY, "Introduced Guest 1 to Guest 2");
+            after_return_living_room_state_ = ReceptionistState::EVALUATE_SIMILARITY;
+            return_yaw_only_ = true;
+            transitionTo(
+              ReceptionistState::RETURN_TO_LIVING_ROOM,
+              "Introduced Guest 1 to Guest 2; resetting yaw before evaluating similarity");
           });
         });
         break;
