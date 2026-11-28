@@ -60,7 +60,7 @@ enum class RestaurantState {
   SPEAK_ORDER_CONFIRMATION,       // 6e. "your order is {order_1} and {order_2} is it correct?"
   WAIT_ORDER_CONFIRMATION,        // 6f. Menunggu jawaban yes / no dari pelanggan
   NAV_TO_ORIGIN_BARMAN,           // 7. Navigasi kembali ke origin (barman place)
-  FIND_AND_ALIGN_BARMAN,          // 7b. Cari & arahkan kamera ke barman (< 1.5 m, tengah frame)
+  FIND_AND_ALIGN_BARMAN,          // 7b. Cari & arahkan kamera ke barman (<= barman_max_distance, tengah frame)
   ANNOUNCE_ORDER_TO_BARMAN,       // 8a. "The first/second customer order..." -> "please place {order_1}..."
   DETECT_AND_NAV_TO_ORDER1,       // 8b. Deteksi posisi {order_1} & navigasi ke posisi tersebut
   GRASP_ORDER1,                   // 8c. Panggil srv /arm/ambil_order -> instruksi taruh {order_2} di tray
@@ -2558,7 +2558,7 @@ private:
                 ok ? "true" : "false", msg.c_str());
               transitionTo(
                 RestaurantState::ANNOUNCE_ORDER_TO_BARMAN,
-                ok ? "Barman aligned within < 1.5 m" : "Barman align fallback");
+                ok ? "Barman detected and aligned" : "Barman align fallback");
             },
             20.0);
         } else {

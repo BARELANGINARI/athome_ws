@@ -42,7 +42,9 @@ restaurant_node:
     align_max_speed: 0.35                # Kecepatan putar maksimal
     camera_image_width: 672.0            # Lebar piksel kamera
     align_invert_direction: false        # Balik arah putar
-    barman_max_distance: 0.75            # Jarak maks barman
+    barman_max_distance: 1.0             # Jarak maks deteksi barman dari robot (m)
+    barman_align_to_center: true         # Luruskan arah hadap robot ke barman saat terdeteksi
+    barman_detect_confirm_frames: 3      # Jumlah frame konfirmasi barman terdeteksi / sejajar
     barman_search_angular_speed: 0.50    # Kecepatan cari barman
     barman_align_timeout_sec: 15.0       # Timeout lurus barman
 

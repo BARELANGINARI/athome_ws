@@ -223,7 +223,9 @@ public:
     declare_parameter("align_max_speed", 0.35);
     declare_parameter("camera_image_width", 672.0);
     declare_parameter("align_invert_direction", false);
-    declare_parameter("barman_max_distance", 1.5);
+    declare_parameter("barman_max_distance", 1.0);
+    declare_parameter("barman_align_to_center", true);
+    declare_parameter("barman_detect_confirm_frames", 3);
     declare_parameter("barman_search_angular_speed", 0.25);
     declare_parameter("barman_align_timeout_sec", 15.0);
 
@@ -260,6 +262,9 @@ public:
     camera_image_width_ = get_parameter("camera_image_width").as_double();
     align_invert_direction_ = get_parameter("align_invert_direction").as_bool();
     barman_max_distance_ = get_parameter("barman_max_distance").as_double();
+    barman_align_to_center_ = get_parameter("barman_align_to_center").as_bool();
+    barman_detect_confirm_frames_ = std::max(
+      1, static_cast<int>(get_parameter("barman_detect_confirm_frames").as_int()));
     barman_search_angular_speed_ = get_parameter("barman_search_angular_speed").as_double();
     barman_align_timeout_sec_ = get_parameter("barman_align_timeout_sec").as_double();
 
@@ -1085,8 +1090,8 @@ private:
 
     RCLCPP_INFO(
       get_logger(),
-      "\033[1;36m[FindBarman]\033[0m Searching for barman within < %.2f m and aligning to frame center...",
-      barman_max_distance_);
+      "\033[1;36m[FindBarman]\033[0m Searching for barman within <= %.2f m (align_to_center=%s, confirm_frames=%d)...",
+      barman_max_distance_, barman_align_to_center_ ? "true" : "false", barman_detect_confirm_frames_);
 
     const auto start_time = now();
     const double img_center_x = camera_image_width_ * 0.5;
@@ -1099,7 +1104,7 @@ private:
       if ((now() - start_time).seconds() > barman_align_timeout_sec_) {
         RCLCPP_WARN(
           get_logger(),
-          "[FindBarman] Timeout (%.1fs) waiting for barman within < %.2f m.",
+          "[FindBarman] Timeout (%.1fs) waiting for barman within <= %.2f m.",
           barman_align_timeout_sec_, barman_max_distance_);
         break;
       }
@@ -1121,7 +1126,7 @@ private:
           if (p.bbox_w < 25 || p.bbox_h < 45) continue;
           if (!p.has_3d || p.x <= 0.1) continue;
           const double dist = std::hypot(p.x, p.y);
-          if (dist < min_dist) {
+          if (dist <= barman_max_distance_ && (!has_barman || dist < min_dist)) {
             min_dist = dist;
             target_person = p;
             has_barman = true;
@@ -1138,6 +1143,22 @@ private:
         continue;
       }
 
+      if (!barman_align_to_center_) {
+        centered_count++;
+        geometry_msgs::msg::Twist stop_cmd;
+        cmd_vel_pub_->publish(stop_cmd);
+        if (centered_count >= barman_detect_confirm_frames_) {
+          aligned = true;
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[FindBarman SUCCESS]\033[0m Barman detected at dist=%.2f m (<= %.2f m, cx=%.1f)!",
+            min_dist, barman_max_distance_, target_person.bbox_cx);
+          break;
+        }
+        rate.sleep();
+        continue;
+      }
+
       double error_px = img_center_x - target_person.bbox_cx;
       if (align_invert_direction_) {
         error_px = -error_px;
@@ -1147,7 +1168,7 @@ private:
         centered_count++;
         geometry_msgs::msg::Twist stop_cmd;
         cmd_vel_pub_->publish(stop_cmd);
-        if (centered_count >= 3) {
+        if (centered_count >= barman_detect_confirm_frames_) {
           aligned = true;
           RCLCPP_INFO(
             get_logger(),
@@ -1176,9 +1197,14 @@ private:
     is_searching_ = false;
 
     res->success = aligned;
-    res->message = aligned
-      ? "Barman detected within < 1.5 m and aligned to frame center."
-      : "Barman search/alignment timed out.";
+    if (aligned) {
+      std::ostringstream oss;
+      oss << "Barman detected within <= " << barman_max_distance_ << " m"
+          << (barman_align_to_center_ ? " and aligned to frame center." : ".");
+      res->message = oss.str();
+    } else {
+      res->message = "Barman search/alignment timed out.";
+    }
   }
 
   bool navigateToOrigin()
@@ -1515,7 +1541,9 @@ private:
   double align_max_speed_{0.35};
   double camera_image_width_{672.0};
   bool align_invert_direction_{false};
-  double barman_max_distance_{1.5};
+  double barman_max_distance_{1.0};
+  bool barman_align_to_center_{true};
+  int barman_detect_confirm_frames_{3};
   double barman_search_angular_speed_{0.25};
   double barman_align_timeout_sec_{15.0};
 
