@@ -1029,7 +1029,7 @@ private:
 
           // Deteksi obstacle di koridor depan
           if (obs_x > footprint_radius_ && obs_x < peeking_avoid_dist_ &&
-              std::abs(obs_y) < (corridor_width_ * 1.25))
+              std::abs(obs_y) < corridor_width_)
           {
             front_obstacle_detected = true;
             if (obs_x < min_front_dist) {
@@ -1085,12 +1085,18 @@ private:
           if ((now() - peeking_start_time_).seconds() <= peeking_timeout_) {
             const double cur_yaw = get_robot_heading();
             const double yaw_err = normalize_angle(peeking_target_yaw_ - cur_yaw);
-            const double target_wz = std::clamp(1.5 * yaw_err, -max_wz_, max_wz_);
+            // Prioritize heading toward the followed person if Kalman filter is tracking them
+            const double target_wz = kf_.is_initialized()
+              ? std::clamp(kp_yaw_ * std::atan2(kf_.y(), kf_.x()), -max_wz_, max_wz_)
+              : std::clamp(1.5 * yaw_err, -max_wz_, max_wz_);
             double target_vy = peeking_dodge_left_ ? peeking_strafe_speed_ : -peeking_strafe_speed_;
-            if (target_vy > 0.0 && !left_safe) {
-              target_vy = 0.0;
+            if (!left_safe && !right_safe) {
+              // Narrow corridor: center toward the side with more clearance instead of cancelling vy
+              target_vy = std::clamp(0.60 * (min_flank_left - min_flank_right), -peeking_strafe_speed_, peeking_strafe_speed_);
+            } else if (target_vy > 0.0 && !left_safe) {
+              target_vy = right_safe ? -peeking_strafe_speed_ : 0.0;
             } else if (target_vy < 0.0 && !right_safe) {
-              target_vy = 0.0;
+              target_vy = left_safe ? peeking_strafe_speed_ : 0.0;
             }
             const double target_vx = 0.0; // Berhenti maju agar tidak menabrak rintangan depan
 
@@ -1408,6 +1414,7 @@ private:
 
           double rep_y = 0.0;
           double min_front_x = 999.0;
+          double min_center_front_x = 999.0;
           double min_flank_left = 999.0;
           double min_flank_right = 999.0;
           double min_rear_dist = 999.0;
@@ -1479,6 +1486,9 @@ private:
               if (obs_x < min_front_x) {
                 min_front_x = obs_x;
               }
+              if (std::abs(obs_y) < (footprint_radius_ + 0.02) && obs_x < min_center_front_x) {
+                min_center_front_x = obs_x;
+              }
             }
 
             // Lateral repulsive force (Y) for obstacle avoidance
@@ -1491,18 +1501,29 @@ private:
           const double flank_safe_margin = footprint_radius_ + 0.08;
           const bool left_safe = (min_flank_left >= flank_safe_margin);
           const bool right_safe = (min_flank_right >= flank_safe_margin);
+          const bool has_lateral_room =
+            left_safe || right_safe ||
+            ((min_flank_left + min_flank_right) > (2.0 * footprint_radius_ + 0.06));
 
           if (obstacle_detected) {
-            // 1. HARD SAFETY STOP / BRAKING:
-            if (min_front_x <= min_stop_x_) {
+            // 1. SAFETY STOP / CREEPING THROUGH CORRIDOR:
+            // Only hard-stop when the core body path is blocked; if only the outer corridor edge
+            // (doorframe/wall) is grazed and lateral room exists, creep forward while centering.
+            if (min_center_front_x <= min_stop_x_) {
               target_vx = 0.0;
+            } else if (min_front_x <= min_stop_x_) {
+              target_vx = has_lateral_room ? std::min(target_vx, min_vx_) : 0.0;
             } else if (min_front_x < obstacle_distance_) {
               // Progressive braking approaching obstacle
-              double brake_ratio = (min_front_x - min_stop_x_) / (obstacle_distance_ - min_stop_x_);
+              double brake_ratio =
+                (min_front_x - min_stop_x_) / std::max(0.05, obstacle_distance_ - min_stop_x_);
               target_vx *= std::clamp(brake_ratio, 0.0, 1.0);
+              if (has_lateral_room && target_vx < min_vx_) {
+                target_vx = min_vx_;
+              }
             }
 
-            // 2. TANGENTIAL STRAFE VIA OMNI (Avoid towards open space):
+            // 2. TANGENTIAL STRAFE VIA OMNI (Avoid towards open space / center in corridor):
             if (std::abs(rep_y) < 0.4) {
               double avg_left = (left_count > 0) ? (left_clearance / left_count) : 0.0;
               double avg_right = (right_count > 0) ? (right_clearance / right_count) : 0.0;
@@ -1510,13 +1531,18 @@ private:
             }
 
             double avoid_vy = std::clamp(0.22 * rep_y, -max_vy_, max_vy_);
-            if (avoid_vy > 0.0 && !left_safe) {
+            if (!left_safe && !right_safe) {
+              // Both flanks tight (narrow corridor/doorway): wall-center instead of cancelling vy
+              avoid_vy = std::clamp(0.60 * (min_flank_left - min_flank_right), -0.14, 0.14);
+            } else if (avoid_vy > 0.0 && !left_safe) {
               avoid_vy = right_safe ? -0.14 : 0.0;
             } else if (avoid_vy < 0.0 && !right_safe) {
               avoid_vy = left_safe ? 0.14 : 0.0;
+            } else if (std::abs(avoid_vy) < 0.04 && (left_safe != right_safe)) {
+              avoid_vy = right_safe ? -0.12 : 0.12;
             }
             target_vy = avoid_vy;
-            status_str = "AVOIDING WALL/OBSTACLE";
+            status_str = (!left_safe && !right_safe) ? "CENTERING IN NARROW CORRIDOR" : "AVOIDING WALL/OBSTACLE";
           } else {
             // Proteksi aktif sisi kiri & kanan meski jalur depan bersih (menjauh jika dinding/meja mepet di samping)
             if (!left_safe && right_safe) {
@@ -1527,26 +1553,24 @@ private:
               status_str = "AVOIDING RIGHT FLANK";
             } else if (!left_safe && !right_safe) {
               // Lorong sempit/pintu: wall-centering proporsional menuju tengah celah
-              target_vy = std::clamp(0.50 * (min_flank_left - min_flank_right), -0.10, 0.10);
+              target_vy = std::clamp(0.60 * (min_flank_left - min_flank_right), -0.14, 0.14);
               status_str = "CENTERING IN NARROW CORRIDOR";
             }
           }
 
-          // Proteksi sisi kiri/kanan absolut sebelum clamp akhir (batas mepet ekstrem 0.28m)
-          const double hard_flank_limit = footprint_radius_ + 0.04;
+          // Proteksi sisi kiri/kanan absolut sebelum clamp akhir: geser menjauh jika sisi lain masih punya ruang
+          const double hard_flank_limit = footprint_radius_ + 0.03;
           if (target_vy > 0.0 && min_flank_left < hard_flank_limit) {
-            target_vy = 0.0;
+            target_vy = (min_flank_right > min_flank_left + 0.02) ? -0.10 : 0.0;
           } else if (target_vy < 0.0 && min_flank_right < hard_flank_limit) {
-            target_vy = 0.0;
+            target_vy = (min_flank_left > min_flank_right + 0.02) ? 0.10 : 0.0;
           }
 
-          // Proteksi sektor belakang: jika rintangan terlalu mepet di belakang, tahan agar tidak mundur & batasi putaran tajam
+          // Proteksi sektor belakang: jika rintangan terlalu mepet di belakang, tahan agar tidak mundur
+          // (jangan throttle target_wz agar heading ke orang yang diikuti tetap diprioritaskan)
           if (min_rear_dist < (footprint_radius_ + 0.12)) {
             if (target_vx < 0.0) {
               target_vx = 0.0;
-            }
-            if (min_rear_dist < (footprint_radius_ + 0.08)) {
-              target_wz = std::clamp(target_wz, -0.35, 0.35);
             }
           }
         }

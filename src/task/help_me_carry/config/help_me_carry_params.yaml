@@ -53,10 +53,10 @@ help_me_carry_node:
 
     # 5. LIDAR OBSTACLE & SAFETY CORRIDOR
     enable_avoidance: true                    # Aktifkan hindar rintangan
-    obstacle_distance: 0.7                   # Jarak mulai perlambat
+    obstacle_distance: 0.65                   # Jarak mulai perlambat
     footprint_radius: 0.24                    # Radius bodi robot
-    min_stop_x: 0.48                          # Jarak rem darurat
-    corridor_width: 0.32                      # Lebar koridor aman
+    min_stop_x: 0.36                          # Jarak rem darurat
+    corridor_width: 0.28                      # Lebar koridor aman
     bypass_theta_offset_deg: 10.0             # Sudut hindar samping
     peeking_avoid_dist: 1.10                  # Jarak intip halangan
     peeking_strafe_speed: 0.22                # Kecepatan geser intip
