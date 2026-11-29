@@ -1415,6 +1415,8 @@ private:
           double rep_y = 0.0;
           double min_front_x = 999.0;
           double min_center_front_x = 999.0;
+          double min_left_front_x = 999.0;
+          double min_right_front_x = 999.0;
           double min_flank_left = 999.0;
           double min_flank_right = 999.0;
           double min_rear_dist = 999.0;
@@ -1486,8 +1488,14 @@ private:
               if (obs_x < min_front_x) {
                 min_front_x = obs_x;
               }
-              if (std::abs(obs_y) < (footprint_radius_ + 0.02) && obs_x < min_center_front_x) {
+              if (std::abs(obs_y) < 0.12 && obs_x < min_center_front_x) {
                 min_center_front_x = obs_x;
+              }
+              if (obs_y >= 0.0 && obs_x < min_left_front_x) {
+                min_left_front_x = obs_x;
+              }
+              if (obs_y <= 0.0 && obs_x < min_right_front_x) {
+                min_right_front_x = obs_x;
               }
             }
 
@@ -1506,11 +1514,19 @@ private:
             ((min_flank_left + min_flank_right) > (2.0 * footprint_radius_ + 0.06));
 
           if (obstacle_detected) {
-            // 1. SAFETY STOP / CREEPING THROUGH CORRIDOR:
-            // Only hard-stop when the core body path is blocked; if only the outer corridor edge
-            // (doorframe/wall) is grazed and lateral room exists, creep forward while centering.
-            if (min_center_front_x <= min_stop_x_) {
+            const bool front_core_blocked = (min_center_front_x <= (footprint_radius_ + 0.06));
+            const bool both_front_blocked = (min_left_front_x <= min_stop_x_ && min_right_front_x <= min_stop_x_);
+            const bool left_front_only = (min_left_front_x <= min_stop_x_ && min_right_front_x > (min_stop_x_ + 0.05) && right_safe);
+            const bool right_front_only = (min_right_front_x <= min_stop_x_ && min_left_front_x > (min_stop_x_ + 0.05) && left_safe);
+
+            // 1. SAFETY STOP / DIAGONAL FORWARD+STRAFE:
+            // Only hard-stop when dead-ahead core is blocked or both front halves are blocked.
+            // If only one side (e.g. angled left near wall) is close while the other side is open,
+            // keep creeping forward while strafing diagonally toward the open side!
+            if (front_core_blocked || both_front_blocked) {
               target_vx = 0.0;
+            } else if (left_front_only || right_front_only) {
+              target_vx = std::max(min_vx_, std::min(target_vx, 0.16));
             } else if (min_front_x <= min_stop_x_) {
               target_vx = has_lateral_room ? std::min(target_vx, min_vx_) : 0.0;
             } else if (min_front_x < obstacle_distance_) {
@@ -1531,15 +1547,16 @@ private:
             }
 
             double avoid_vy = std::clamp(0.22 * rep_y, -max_vy_, max_vy_);
+            const double active_strafe = std::min(max_vy_, 0.20);
             if (!left_safe && !right_safe) {
               // Both flanks tight (narrow corridor/doorway): wall-center instead of cancelling vy
               avoid_vy = std::clamp(0.60 * (min_flank_left - min_flank_right), -0.14, 0.14);
-            } else if (avoid_vy > 0.0 && !left_safe) {
-              avoid_vy = right_safe ? -0.14 : 0.0;
-            } else if (avoid_vy < 0.0 && !right_safe) {
-              avoid_vy = left_safe ? 0.14 : 0.0;
+            } else if (left_front_only || (avoid_vy > 0.0 && !left_safe)) {
+              avoid_vy = right_safe ? -active_strafe : 0.0;
+            } else if (right_front_only || (avoid_vy < 0.0 && !right_safe)) {
+              avoid_vy = left_safe ? active_strafe : 0.0;
             } else if (std::abs(avoid_vy) < 0.04 && (left_safe != right_safe)) {
-              avoid_vy = right_safe ? -0.12 : 0.12;
+              avoid_vy = right_safe ? -0.14 : 0.14;
             }
             target_vy = avoid_vy;
             status_str = (!left_safe && !right_safe) ? "CENTERING IN NARROW CORRIDOR" : "AVOIDING WALL/OBSTACLE";
