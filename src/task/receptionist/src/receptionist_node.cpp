@@ -1337,13 +1337,13 @@ public:
 
     // Helper untuk mengambil data kursi terdeteksi terkini (empty maupun occupied) yang tidak bertabrakan dengan kursi Host/Guest 1
     // Jika use_locked_yaw = true, kunci pilihan pada kursi yang sudutnya paling dekat dengan locked_yaw
-    auto get_current_empty_chair = [this](bool use_locked_yaw = false, double locked_yaw = 0.0) -> EmptyChairTarget {
+    auto get_current_empty_chair = [this](bool use_locked_yaw = false, double locked_yaw = 0.0, double max_age_sec = 2.5) -> EmptyChairTarget {
       std::string raw;
       {
         std::lock_guard<std::mutex> lock(chair_mutex_);
-        if (!latest_all_chairs_info_.empty() && (now() - last_all_chairs_time_).seconds() < 2.5) {
+        if (!latest_all_chairs_info_.empty() && (now() - last_all_chairs_time_).seconds() < max_age_sec) {
           raw = latest_all_chairs_info_;
-        } else if (!latest_chair_info_.empty() && (now() - last_chair_time_).seconds() < 2.5) {
+        } else if (!latest_chair_info_.empty() && (now() - last_chair_time_).seconds() < max_age_sec) {
           raw = latest_chair_info_;
         }
       }
@@ -1531,7 +1531,7 @@ public:
             break;
           }
 
-          EmptyChairTarget t = get_current_empty_chair(has_locked_chair_yaw, locked_chair_yaw);
+          EmptyChairTarget t = get_current_empty_chair(has_locked_chair_yaw, locked_chair_yaw, 0.5);
           if (!t.valid) {
             centered_frames = 0;
             geometry_msgs::msg::Twist stop_twist;

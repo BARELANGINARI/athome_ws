@@ -31,8 +31,8 @@ receptionist_node:
     search_chair_sweep_angle_deg: 30.0     # Sudut sapuan kursi
     chair_max_dist: 3.0                    # Jarak maksimal kursi
     align_chair_p_gain: 1.5                # Gain lurus kursi
-    align_chair_min_speed: 0.08            # Kecepatan min kursi
-    align_chair_max_speed: 0.18            # Kecepatan maks kursi
+    align_chair_min_speed: 0.14            # Kecepatan min kursi (di atas deadband motor agar tidak freeze)
+    align_chair_max_speed: 0.25            # Kecepatan maks kursi
     align_chair_tolerance_rad: 0.08        # Toleransi sudut kursi (~4.5 deg agar tidak overshoot bolak-balik)
     camera_width: 1280                     # Lebar piksel kamera
 
