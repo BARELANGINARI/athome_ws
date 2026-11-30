@@ -329,9 +329,9 @@ public:
   }
 
 private:
-  // Ambang konsensus atribut visual untuk menghindari penalti -30 per atribut salah
-  static constexpr int kMinAttrSamples = 3;
-  static constexpr double kMinAttrConsensusRatio = 0.65;
+  // Ambang konsensus atribut visual yang lebih longgar agar pengenalan atribut lebih mudah
+  static constexpr int kMinAttrSamples = 1;
+  static constexpr double kMinAttrConsensusRatio = 0.35;
 
   template<typename T>
   T requireYamlParameter(const std::string & name)
@@ -1159,8 +1159,7 @@ private:
       if (out_total < kMinAttrSamples || out_best_cnt == 0) {
         return "";
       }
-      const double ratio = static_cast<double>(out_best_cnt) / static_cast<double>(out_total);
-      return (ratio >= kMinAttrConsensusRatio) ? best_val : "";
+      return best_val;
     };
 
     int g_cnt = 0, g_tot = 0;
@@ -1248,9 +1247,6 @@ private:
     const bool has_hair = has_hair_color || has_hair_length || has_hair_style;
     const bool has_hat = person.has_hat;
     const bool has_glasses = person.has_glasses;
-    if (!has_gender && !has_shirt && !has_pants && !has_hair && !has_hat && !has_glasses) {
-      return "";
-    }
 
     std::string pronoun = "They";
     std::string verb = "are";
@@ -2627,7 +2623,9 @@ private:
         updateCurrentGuestVisualAttributes(nearest_person_id_.load());
         {
           std::lock_guard<std::mutex> lock(vision_mutex_);
-          attributes_locked_from_scan_ = true;
+          if (attr_total_frames_ > 0) {
+            attributes_locked_from_scan_ = true;
+          }
         }
         {
           std::lock_guard<std::mutex> lock(guest_mutex_);
@@ -2777,6 +2775,26 @@ private:
           const int ans = parseYesNoIntent(raw);
           if (ans == 1) {
             RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> YES", raw.c_str());
+            bool already_locked = false;
+            {
+              std::lock_guard<std::mutex> v_lock(vision_mutex_);
+              already_locked = attributes_locked_from_scan_;
+            }
+            if (!already_locked) {
+              updateCurrentGuestVisualAttributes(nearest_person_id_.load());
+              {
+                std::lock_guard<std::mutex> v_lock(vision_mutex_);
+                attributes_locked_from_scan_ = true;
+              }
+              {
+                std::lock_guard<std::mutex> g_lock(guest_mutex_);
+                if (guests_.size() < static_cast<size_t>(guest_idx_)) {
+                  guests_.push_back(current_guest_);
+                } else if (guest_idx_ >= 1) {
+                  guests_[static_cast<size_t>(guest_idx_ - 1)] = current_guest_;
+                }
+              }
+            }
             transitionTo(ReceptionistState::NAV_TO_BEVERAGE, "Guest info confirmed");
           } else if (ans == -1) {
             RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> NO", raw.c_str());
