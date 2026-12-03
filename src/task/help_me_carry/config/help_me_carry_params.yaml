@@ -113,7 +113,7 @@ help_me_carry_manager:
     tts_min_timeout_sec: 4.0                  # Durasi min TTS
     tts_sec_per_word: 0.5                     # Durasi per kata
     tts_timeout_margin_sec: 2.0               # Margin latensi TTS
-    follow_prompt_interval_sec: 3.0           # Interval pengingat ikut
+    arrived_stop_duration_sec: 3.0            # Durasi berhenti di threshold tiba
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
 
 help_me_carry_orchestrator:
@@ -125,7 +125,7 @@ help_me_carry_orchestrator:
     tts_min_timeout_sec: 4.0                  # Durasi min TTS
     tts_sec_per_word: 0.5                     # Durasi per kata
     tts_timeout_margin_sec: 2.0               # Margin latensi TTS
-    follow_prompt_interval_sec: 3.0           # Interval pengingat ikut
+    arrived_stop_duration_sec: 3.0            # Durasi berhenti di threshold tiba
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
 
 # =============================================================
