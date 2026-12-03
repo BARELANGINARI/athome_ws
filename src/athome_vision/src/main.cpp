@@ -5722,28 +5722,29 @@ void ZedNode::processChairs(const cv::Mat & bgr, const sl::Mat & cloud)
         }
       }
 
-      // Tolak orang yang postur 3D-nya jelas berdiri tegak dan hanya menyenggol tepi kursi
-      if (person.is_standing_posture &&
-          overlap_person < 0.30 && overlap_chair < 0.30 &&
-          !hip_inside && !chair_center_inside)
-      {
+      // Tolak orang yang postur 3D-nya jelas berdiri tegak
+      if (person.is_standing_posture) {
         return 0.0;
       }
 
-      // 4. Cek konsistensi kedalaman 3D (longgarkan untuk sofa lebar, postur duduk, atau overlap kuat)
+      // 4. Cek konsistensi kedalaman 3D dan posisi depan/belakang terhadap kursi
+      // (+X menjauhi kamera: person.x_m > chair.x berarti orang berada di belakang kursi)
       if (chair.has_pos && person.has_pos) {
+        const bool is_sofa = (chair.label == "sofa");
+        const double depth_diff = person.x_m - chair.x;
+        const double max_behind = is_sofa ? 0.70 : (person.is_sitting_posture ? 0.50 : 0.40);
+        if (depth_diff > max_behind) return 0.0;
+
         const double dist_3d = std::hypot(chair.x - person.x_m, chair.y - person.y_m);
-        const bool strong_match =
-          (chair.label == "sofa") || person.is_sitting_posture ||
-          ((overlap_chair > 0.20 || overlap_person > 0.20) &&
-           (hip_inside || kpt_inside || chair_center_inside));
-        const double max_dist_3d = strong_match ? 2.40 : 1.75;
+        const double max_dist_3d = is_sofa
+          ? (person.is_sitting_posture ? 1.80 : 1.60)
+          : (person.is_sitting_posture ? 1.05 : 0.85);
         if (dist_3d > max_dist_3d) return 0.0;
       }
 
       // Syarat kelayakan:
-      // Overlap 2D (> 4% dari kursi atau orang) ATAU keselarasan horizontal dengan posisi tubuh/postur duduk
-      const bool qualified = (overlap_chair > 0.04 || overlap_person > 0.04) ||
+      // Overlap 2D memadai (> 15% dari kursi atau orang) ATAU keselarasan horizontal dengan posisi tubuh/postur duduk
+      const bool qualified = (overlap_chair > 0.15 || overlap_person > 0.15) ||
                              (x_ratio > 0.20 &&
                               (hip_inside || center_inside || chair_center_inside ||
                                kpt_inside || person.is_sitting_posture));
