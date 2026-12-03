@@ -2872,6 +2872,7 @@ ZedNode::ZedNode()
   declare_parameter("host_hair_color", std::string("black"));
   declare_parameter("host_hat", false);
   declare_parameter("host_glasses", false);
+  declare_parameter("host_auto_clothing", true);
   declare_parameter("enable_back_detection", true);
   declare_parameter("person_back_topic", std::string("/vision/person_back"));
 
@@ -3500,6 +3501,7 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
   {
     raw_shirt = raw_shirt.substr(0, raw_shirt.size() - suffix.size());
   }
+  const std::string raw_pants = get_parameter("host_pants_color").as_string();
 
   std::string host_photo = custom_photo_path.empty()
     ? get_parameter("host_photo").as_string()
@@ -3522,10 +3524,61 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     }
   }
 
+  std::string detected_shirt;
+  std::string detected_pants;
+  if (!img.empty() && get_parameter("host_auto_clothing").as_bool()) {
+    std::vector<YoloDetection> person_dets;
+    for (YoloDetector * detector : {&yolo_, &coco_bag_yolo_}) {
+      if (!detector->ready()) continue;
+      std::vector<YoloDetection> found;
+      detector->detect(img, {"person"}, found);
+      for (const auto & det : found) {
+        if (det.label == "person") person_dets.push_back(det);
+      }
+    }
+
+    const YoloDetection * best_person = nullptr;
+    for (const auto & det : person_dets) {
+      if (best_person == nullptr || det.rect.area() > best_person->rect.area()) {
+        best_person = &det;
+      }
+    }
+
+    if (best_person != nullptr) {
+      const cv::Rect person_bbox = best_person->rect;
+      const AttributeAnalyzer::DetectedFace face = analyzer_.detectFace(img, person_bbox);
+      if (face.valid && face.bbox.height > 5) {
+        const float head_h = static_cast<float>(face.bbox.height);
+        const float body_h = static_cast<float>(person_bbox.height);
+        const float below_face = static_cast<float>(person_bbox.y + person_bbox.height) -
+          static_cast<float>(face.bbox.y + face.bbox.height);
+        const bool has_torso = (body_h >= head_h * 3.0f) && (below_face >= head_h * 1.0f);
+        const bool has_legs = (body_h >= head_h * 4.5f) && (below_face >= head_h * 3.0f);
+
+        if (has_torso) {
+          const cv::Rect shirt_roi = AttributeAnalyzer::computeShirtRoi(img, person_bbox, {});
+          const std::string shirt = analyzer_.clothingColor(img, shirt_roi);
+          if (!shirt.empty() && shirt != "casual attire") detected_shirt = shirt;
+        }
+        if (has_legs) {
+          const cv::Rect pants_roi = AttributeAnalyzer::computePantsRoi(img, person_bbox, {});
+          const std::string pants = analyzer_.pantsColor(img, pants_roi);
+          if (!pants.empty()) detected_pants = pants;
+        }
+      }
+    }
+  }
+
   RegisteredPerson host_person;
   host_person.name = host_name;
-  host_person.clothing_color = raw_shirt;
-  host_person.pants_color = get_parameter("host_pants_color").as_string();
+  host_person.clothing_color = detected_shirt.empty() ? raw_shirt : detected_shirt;
+  host_person.pants_color = detected_pants.empty() ? raw_pants : detected_pants;
+  if (!detected_shirt.empty() || !detected_pants.empty()) {
+    RCLCPP_INFO(get_logger(),
+      "\033[1;32m[RECEPTIONIST]\033[0m Host clothing auto-detected from photo: shirt=%s, pants=%s",
+      detected_shirt.empty() ? "(param)" : detected_shirt.c_str(),
+      detected_pants.empty() ? "(param)" : detected_pants.c_str());
+  }
   host_person.gender = get_parameter("host_gender").as_string();
   host_person.hair_color = get_parameter("host_hair_color").as_string();
   host_person.has_hat = get_parameter("host_hat").as_bool();
@@ -3565,6 +3618,9 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     for (int sz : {64, 48}) {
       cv::Mat img_scaled;
       cv::resize(img, img_scaled, cv::Size(sz, sz), 0, 0, cv::INTER_AREA);
+      if (analyzer_.faceDetectorReady() && !analyzer_.detectFace(img_scaled).valid) {
+        continue;
+      }
       std::vector<float> feat_scaled = analyzer_.extractFaceFromImage(img_scaled);
       if (!feat_scaled.empty()) {
         host_person.face_gallery.push_back(feat_scaled);
@@ -3575,7 +3631,8 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     host_person.has_face_verified = true;
     RCLCPP_INFO(get_logger(),
       "\033[1;32m[RECEPTIONIST]\033[0m Host '%s' registered from photo (%dx%d, shirt: %s, pants: %s, gender: %s, hat: %s, glasses: %s, gallery: %zu templates)",
-      host_name.c_str(), img.cols, img.rows, raw_shirt.c_str(),
+      host_name.c_str(), img.cols, img.rows,
+      host_person.clothing_color.empty() ? "-" : host_person.clothing_color.c_str(),
       host_person.pants_color.empty() ? "-" : host_person.pants_color.c_str(),
       host_person.gender.c_str(),
       host_person.has_hat ? "yes" : "no",
@@ -3588,7 +3645,8 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     host_person.has_face_verified = false;
     RCLCPP_INFO(get_logger(),
       "\033[1;32m[RECEPTIONIST]\033[0m Host '%s' pre-registered from attributes (shirt: %s, pants: %s, gender: %s, hat: %s, glasses: %s, photo pending self-learn)",
-      host_name.c_str(), raw_shirt.c_str(),
+      host_name.c_str(),
+      host_person.clothing_color.empty() ? "-" : host_person.clothing_color.c_str(),
       host_person.pants_color.empty() ? "-" : host_person.pants_color.c_str(),
       host_person.gender.c_str(),
       host_person.has_hat ? "yes" : "no",
