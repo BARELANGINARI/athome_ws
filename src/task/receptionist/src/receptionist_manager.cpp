@@ -205,7 +205,6 @@ public:
     global_timeout_sec_ = requireYamlParameter<double>("global_timeout_sec");
     nav_service_timeout_sec_ = requireYamlParameter<double>("nav_service_timeout_sec");
     dialog_reprompt_sec_ = requireYamlParameter<double>("dialog_reprompt_sec");
-    wait_guest_prompt_sec_ = requireYamlParameter<double>("wait_guest_prompt_sec");
     vision_initial_settle_sec_ = requireYamlParameter<double>("vision_initial_settle_sec");
     min_sit_wait_sec_ = requireYamlParameter<double>("min_sit_wait_sec");
     person_freshness_sec_ = requireYamlParameter<double>("person_freshness_sec");
@@ -321,7 +320,6 @@ public:
 
     task_start_time_ = now();
     state_enter_time_ = now();
-    last_wait_prompt_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
 
     guests_.clear();
     initCurrentGuest(1);
@@ -356,7 +354,6 @@ private:
   double global_timeout_sec_{0.0};
   double nav_service_timeout_sec_{50.0};
   double dialog_reprompt_sec_{0.0};
-  double wait_guest_prompt_sec_{0.0};
   double vision_initial_settle_sec_{0.0};
   double min_sit_wait_sec_{0.0};
   double person_freshness_sec_{0.0};
@@ -382,6 +379,7 @@ private:
   std::atomic<int> in_callback_depth_{0};
   std::atomic<bool> person_seen_{false};
   std::atomic<bool> standing_guest_seen_{false};
+  std::atomic<bool> nav_door_wait_person_active_{false};
   std::atomic<int> nearest_person_id_{-1};
 
   std::mutex guest_mutex_;
@@ -440,9 +438,10 @@ private:
   // Timing & Watchdogs
   rclcpp::Time task_start_time_;
   rclcpp::Time state_enter_time_;
-  rclcpp::Time last_wait_prompt_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_person_seen_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_standing_guest_seen_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time nav_door_person_since_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time nav_door_person_last_rx_{0, 0, RCL_ROS_TIME};
   rclcpp::Time tts_cooldown_until_{0, 0, RCL_ROS_TIME};
   rclcpp::Time tts_started_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_nav_fail_time_{0, 0, RCL_ROS_TIME};
@@ -514,7 +513,7 @@ private:
   {
     const ReceptionistState current = state_.load();
     return current != ReceptionistState::INIT &&
-           current != ReceptionistState::NAV_TO_DOOR &&
+           (current != ReceptionistState::NAV_TO_DOOR || nav_door_wait_person_active_.load()) &&
            current != ReceptionistState::NAV_TO_BEVERAGE &&
            current != ReceptionistState::NAV_TO_LIVING_ROOM &&
            current != ReceptionistState::RETURN_TO_LIVING_ROOM &&
@@ -703,6 +702,19 @@ private:
       guest_idx_,
       reason.c_str());
 
+    if (next_state == ReceptionistState::NAV_TO_DOOR) {
+      if (cur == ReceptionistState::INIT) {
+        nav_door_wait_person_active_ = true;
+        std::lock_guard<std::mutex> lock(vision_mutex_);
+        nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+        nav_door_person_last_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      } else {
+        nav_door_wait_person_active_ = false;
+      }
+    } else if (cur == ReceptionistState::NAV_TO_DOOR) {
+      nav_door_wait_person_active_ = false;
+    }
+
     if (next_state == ReceptionistState::WAIT_GUEST ||
         next_state == ReceptionistState::WAIT_GUEST_SIT ||
         next_state == ReceptionistState::ASK_DRINK ||
@@ -711,7 +723,6 @@ private:
     {
       person_seen_ = false;
       standing_guest_seen_ = false;
-      last_wait_prompt_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       std::lock_guard<std::mutex> lock(vision_mutex_);
       if (next_state == ReceptionistState::ASK_DRINK) {
         table_drinks_snapshot_.clear();
@@ -2057,9 +2068,16 @@ private:
 
   void onPersonLabel(const std_msgs::msg::String::SharedPtr message)
   {
-    if (!isVisionActive() || !message || message->data.empty() ||
-        message->data.find("NO_PERSON") != std::string::npos)
-    {
+    if (!isVisionActive() || !message) {
+      return;
+    }
+    if (message->data.empty() || message->data.find("NO_PERSON") != std::string::npos) {
+      if (state_.load() == ReceptionistState::NAV_TO_DOOR &&
+          nav_door_wait_person_active_.load())
+      {
+        std::lock_guard<std::mutex> lock(vision_mutex_);
+        nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      }
       return;
     }
 
@@ -2067,6 +2085,16 @@ private:
     {
       std::lock_guard<std::mutex> lock(vision_mutex_);
       last_person_seen_time_ = rx_time;
+      if (state_.load() == ReceptionistState::NAV_TO_DOOR &&
+          nav_door_wait_person_active_.load())
+      {
+        if (nav_door_person_since_.nanoseconds() == 0 ||
+            (rx_time - nav_door_person_last_rx_).seconds() > 0.5)
+        {
+          nav_door_person_since_ = rx_time;
+        }
+        nav_door_person_last_rx_ = rx_time;
+      }
     }
     person_seen_ = true;
 
@@ -2581,6 +2609,32 @@ private:
         {
           return;
         }
+        if (nav_door_wait_person_active_.load()) {
+          bool ready_to_move = false;
+          {
+            std::lock_guard<std::mutex> lock(vision_mutex_);
+            if (nav_door_person_since_.nanoseconds() > 0) {
+              const auto cur_now = now();
+              if ((cur_now - nav_door_person_last_rx_).seconds() > 0.5) {
+                nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+              } else if ((cur_now - nav_door_person_since_).seconds() >= 2.0) {
+                ready_to_move = true;
+              }
+            }
+          }
+          if (!ready_to_move) {
+            RCLCPP_INFO_THROTTLE(
+              get_logger(), *get_clock(), 2000,
+              "[NAV_TO_DOOR] Waiting for continuous person detection (2.0s) before moving...");
+            return;
+          }
+          nav_door_wait_person_active_ = false;
+          person_seen_ = false;
+          standing_guest_seen_ = false;
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[NAV_TO_DOOR]\033[0m Person detected continuously for 2.0s; moving to entrance_door.");
+        }
         navigateTo("entrance_door", [this](bool success) {
           if (!success) return;
           transitionTo(ReceptionistState::WAIT_GUEST, "Arrived at entrance_door");
@@ -2599,11 +2653,6 @@ private:
           transitionTo(
             ReceptionistState::ALIGN_GUEST,
             "Standing guest detected; aligning heading and distance");
-        } else if (last_wait_prompt_time_.nanoseconds() == 0 ||
-                   (now() - last_wait_prompt_time_).seconds() >= wait_guest_prompt_sec_)
-        {
-          last_wait_prompt_time_ = now();
-          speakAsync("Please stand in front of me.");
         }
         break;
 
