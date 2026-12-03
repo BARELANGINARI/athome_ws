@@ -1235,7 +1235,9 @@ private:
         if (kf_.is_initialized() && elapsed <= occlusion_timeout_) {
           person_matched = true;
           is_predicting = true;
-          in_stop_threshold_ = false;
+          if (elapsed >= 0.5) {
+            in_stop_threshold_ = false;
+          }
           rel_x = kf_.x();
           rel_y = kf_.y();
           raw_dist = std::hypot(rel_x, rel_y);
@@ -1262,7 +1264,9 @@ private:
       }
 
       if (!person_matched) {
-        in_stop_threshold_ = false;
+        if (elapsed >= 0.5) {
+          in_stop_threshold_ = false;
+        }
         // Target lost beyond timeout or already at last map pose: decelerate and stop safely
         current_cmd_vx_ *= 0.70;
         current_cmd_vy_ *= 0.70;
@@ -1371,7 +1375,7 @@ private:
         }
       }
     }
-    if (is_predicting || direct_dist > start_distance_) {
+    if (direct_dist > start_distance_) {
       in_stop_threshold_ = false;
     }
 
