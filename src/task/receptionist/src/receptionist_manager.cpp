@@ -2802,7 +2802,6 @@ private:
         });
         break;
 
-      case ReceptionistState::WAIT_DOORBELL:
       case ReceptionistState::WAIT_NAME:
         if (has_new_utterance_.exchange(false)) {
           std::string raw;
