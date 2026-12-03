@@ -225,4 +225,5 @@ vision:
     host_hair_color: ""                    # Warna rambut host
     host_hat: false                        # Apakah host memakai topi
     host_glasses: false                    # Apakah host memakai kacamata
+    host_auto_clothing: true               # Deteksi baju/celana dari foto host (jika ada)
 
