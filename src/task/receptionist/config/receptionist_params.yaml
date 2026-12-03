@@ -103,6 +103,8 @@ receptionist_manager:
     tts_sec_per_word: 0.5                  # Durasi per kata
     tts_timeout_margin_sec: 2.0            # Margin latensi TTS
     nav_retry_cooldown_sec: 2.0            # Jeda ulang navigasi
+    no_bell_mode: 1                        # 1 = tanpa bel (alur biasa), 0 = dengan bel (deteksi bel YAMNet ONNX)
+    bell_timeout_sec: 30.0                 # Timeout tunggu bel (detik); fallback jalan biasa jika bising
     # Daftar entitas Setup Days (bisa diubah tanpa compile ulang)
     known_names:
       - "adel"

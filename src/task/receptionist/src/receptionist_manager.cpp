@@ -42,6 +42,7 @@ using namespace std::chrono_literals;
 enum class ReceptionistState {
   INIT,
   // Phase 1 — Entrance Door
+  WAIT_DOORBELL,
   NAV_TO_DOOR,
   WAIT_GUEST,
   ALIGN_GUEST,
@@ -84,6 +85,7 @@ static std::string stateToString(ReceptionistState state)
 {
   switch (state) {
     case ReceptionistState::INIT:                    return "INIT";
+    case ReceptionistState::WAIT_DOORBELL:           return "WAIT_DOORBELL";
     case ReceptionistState::NAV_TO_DOOR:             return "NAV_TO_DOOR";
     case ReceptionistState::WAIT_GUEST:              return "WAIT_GUEST";
     case ReceptionistState::ALIGN_GUEST:             return "ALIGN_GUEST";
@@ -212,6 +214,8 @@ public:
     tts_sec_per_word_ = requireYamlParameter<double>("tts_sec_per_word");
     tts_timeout_margin_sec_ = requireYamlParameter<double>("tts_timeout_margin_sec");
     nav_retry_cooldown_sec_ = requireYamlParameter<double>("nav_retry_cooldown_sec");
+    no_bell_mode_ = static_cast<int>(declare_parameter<int64_t>("no_bell_mode", 1));
+    bell_timeout_sec_ = declare_parameter<double>("bell_timeout_sec", 30.0);
     tts_timeout_sec_ = tts_min_timeout_sec_;
 
     auto loadSortNormList = [this](const std::string & param_name) {
@@ -251,6 +255,11 @@ public:
     stt_sub_ = create_subscription<std_msgs::msg::String>(
       "/hri/stt_transcript", 10,
       std::bind(&ReceptionistTaskNode::onTranscript, this, std::placeholders::_1),
+      sub_opts);
+
+    doorbell_sub_ = create_subscription<std_msgs::msg::String>(
+      "/hri/doorbell_detected", 10,
+      std::bind(&ReceptionistTaskNode::onDoorbellDetected, this, std::placeholders::_1),
       sub_opts);
 
     // Subscribers Vision
@@ -325,8 +334,9 @@ public:
     initCurrentGuest(1);
 
     RCLCPP_INFO(get_logger(),
-      "\033[1;32m[RECEPTIONIST]\033[0m Task Manager started (Host: %s, Drink: %s, Interest: %s)",
-      host_.name.c_str(), host_.drink.c_str(), host_.interest.c_str());
+      "\033[1;32m[RECEPTIONIST]\033[0m Task Manager started (Host: %s, Drink: %s, Interest: %s, BellMode: %s)",
+      host_.name.c_str(), host_.drink.c_str(), host_.interest.c_str(),
+      (no_bell_mode_ == 0) ? "0 (WITH_BELL)" : "1 (NO_BELL)");
   }
 
 private:
@@ -361,6 +371,8 @@ private:
   double tts_sec_per_word_{0.0};
   double tts_timeout_margin_sec_{0.0};
   double nav_retry_cooldown_sec_{0.0};
+  int no_bell_mode_{1};                  // 1 = tanpa bel (alur biasa), 0 = dengan bel (YAMNet ONNX)
+  double bell_timeout_sec_{30.0};
 
   // State & Profile Store
   struct CallbackScope {
@@ -380,6 +392,7 @@ private:
   std::atomic<bool> person_seen_{false};
   std::atomic<bool> standing_guest_seen_{false};
   std::atomic<bool> nav_door_wait_person_active_{false};
+  std::atomic<bool> doorbell_detected_{false};
   std::atomic<int> nearest_person_id_{-1};
 
   std::mutex guest_mutex_;
@@ -435,6 +448,10 @@ private:
   std::string last_utterance_;
   rclcpp::Time last_utterance_time_{0, 0, RCL_ROS_TIME};
 
+  // Doorbell Detection Data
+  std::mutex bell_mutex_;
+  std::string doorbell_last_label_;
+
   // Timing & Watchdogs
   rclcpp::Time task_start_time_;
   rclcpp::Time state_enter_time_;
@@ -472,6 +489,7 @@ private:
 
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr tts_done_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr stt_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr doorbell_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr person_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drink_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr object_sub_;
@@ -513,6 +531,7 @@ private:
   {
     const ReceptionistState current = state_.load();
     return current != ReceptionistState::INIT &&
+           current != ReceptionistState::WAIT_DOORBELL &&
            (current != ReceptionistState::NAV_TO_DOOR || nav_door_wait_person_active_.load()) &&
            current != ReceptionistState::NAV_TO_BEVERAGE &&
            current != ReceptionistState::NAV_TO_LIVING_ROOM &&
@@ -569,6 +588,7 @@ private:
       case ReceptionistState::INTRODUCE_G1_TO_G2:
       case ReceptionistState::INTRODUCE_G2_TO_G1:
         return "GREETING";
+      case ReceptionistState::WAIT_DOORBELL:
       case ReceptionistState::WAIT_NAME:
       case ReceptionistState::WAIT_CONFIRM_NAME:
       case ReceptionistState::WAIT_DRINK:
@@ -701,6 +721,12 @@ private:
       stateToString(next_state).c_str(),
       guest_idx_,
       reason.c_str());
+
+    if (next_state == ReceptionistState::WAIT_DOORBELL) {
+      doorbell_detected_ = false;
+      std::lock_guard<std::mutex> lock(bell_mutex_);
+      doorbell_last_label_.clear();
+    }
 
     if (next_state == ReceptionistState::NAV_TO_DOOR) {
       if (cur == ReceptionistState::INIT) {
@@ -1878,7 +1904,10 @@ private:
         {"sara", "Sarah"},
         {"mohammad", "Muhammad"}, {"muhamad", "Muhammad"},
         {"ahmed", "Ahmad"}, {"robyn", "Robin"},
-        {"simona", "Simone"}, {"adele", "Adel"}, {"jule", "Jules"}
+        {"simona", "Simone"}, {"adele", "Adel"}, {"jule", "Jules"},
+        {"adrian", "Adrian"}, {"amara", "Amara"}, {"chloe", "kloe"},
+        {"elias", "Elias"}, {"isaac", "Isak"}, {"julian", "Julian"},
+        {"maya", "Maia"}, {"meteo", "Meteo"}, {"nina", "Nina"}, {"sofia", "Sofia"}
       };
       for (const auto & name : known_names_) {
         if (containsWholePhrase(norm, name)) return capitalizeWords(name);
@@ -2064,6 +2093,18 @@ private:
       has_new_utterance_ = true;
     }
     RCLCPP_INFO(get_logger(), "\033[1;33m[STT]\033[0m \"%s\"", message->data.c_str());
+  }
+
+  void onDoorbellDetected(const std_msgs::msg::String::SharedPtr message)
+  {
+    if (!message || state_.load() != ReceptionistState::WAIT_DOORBELL) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(bell_mutex_);
+      doorbell_last_label_ = message->data;
+    }
+    doorbell_detected_ = true;
   }
 
   void onPersonLabel(const std_msgs::msg::String::SharedPtr message)
@@ -2597,12 +2638,47 @@ private:
         guests_.clear();
         initCurrentGuest(1);
         publishGuestNames();
-        transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
+        if (no_bell_mode_ == 0) {
+          transitionTo(
+            ReceptionistState::WAIT_DOORBELL,
+            "Start cycle for Guest 1; waiting for doorbell");
+        } else {
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
+        }
         break;
 
       // ------------------------------------------------------------------------
       // PHASE 1: ENTRANCE DOOR
       // ------------------------------------------------------------------------
+      case ReceptionistState::WAIT_DOORBELL: {
+        if (doorbell_detected_.exchange(false)) {
+          std::string bell_label;
+          {
+            std::lock_guard<std::mutex> lock(bell_mutex_);
+            bell_label = doorbell_last_label_;
+          }
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[DOORBELL]\033[0m Bell detected (%s); proceeding to entrance_door.",
+            bell_label.empty() ? "yamnet" : bell_label.c_str());
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Doorbell detected");
+          break;
+        }
+        const double wait_sec = (now() - state_enter_time_).seconds();
+        if (wait_sec >= bell_timeout_sec_) {
+          RCLCPP_WARN(
+            get_logger(),
+            "\033[1;33m[DOORBELL]\033[0m Timeout (%.1fs) without doorbell (noisy fallback); proceeding to entrance_door.",
+            bell_timeout_sec_);
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Doorbell timeout fallback (30s)");
+          break;
+        }
+        RCLCPP_INFO_THROTTLE(
+          get_logger(), *get_clock(), 3000,
+          "[WAIT_DOORBELL] Listening for doorbell via YAMNet ONNX (%.1f / %.1f s)...",
+          wait_sec, bell_timeout_sec_);
+        break;
+      }
       case ReceptionistState::NAV_TO_DOOR:
         if (last_nav_fail_time_.nanoseconds() > 0 &&
             (now() - last_nav_fail_time_).seconds() < nav_retry_cooldown_sec_)
@@ -2726,6 +2802,7 @@ private:
         });
         break;
 
+      case ReceptionistState::WAIT_DOORBELL:
       case ReceptionistState::WAIT_NAME:
         if (has_new_utterance_.exchange(false)) {
           std::string raw;
@@ -3231,7 +3308,15 @@ private:
           if (guests_.empty()) {
             RCLCPP_ERROR(get_logger(), "Missing Guest 1 profile for host introduction!");
             initCurrentGuest(2);
-            transitionTo(ReceptionistState::NAV_TO_DOOR, "Skipped G1-to-Host intro (missing profile)");
+            if (no_bell_mode_ == 0) {
+              transitionTo(
+                ReceptionistState::WAIT_DOORBELL,
+                "Skipped G1-to-Host intro (missing profile); waiting for Guest 2 doorbell");
+            } else {
+              transitionTo(
+                ReceptionistState::NAV_TO_DOOR,
+                "Skipped G1-to-Host intro (missing profile)");
+            }
             break;
           }
           host_copy = host_;
@@ -3246,9 +3331,15 @@ private:
 
           speakAsync(text, [this]() {
             initCurrentGuest(2);
-            transitionTo(
-              ReceptionistState::NAV_TO_DOOR,
-              "Introduced Guest 1 to Host; returning to door for Guest 2");
+            if (no_bell_mode_ == 0) {
+              transitionTo(
+                ReceptionistState::WAIT_DOORBELL,
+                "Introduced Guest 1 to Host; waiting for Guest 2 doorbell");
+            } else {
+              transitionTo(
+                ReceptionistState::NAV_TO_DOOR,
+                "Introduced Guest 1 to Host; returning to door for Guest 2");
+            }
           });
         };
 
