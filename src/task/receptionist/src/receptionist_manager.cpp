@@ -5,9 +5,9 @@
 //
 // Alur Strategi (< 6:00 menit, tanpa dynamic gaze & tanpa buka pintu):
 //   Guest 1 : Entrance Door (align -> scan 3 atribut konsensus -> approach ->
-//             name & interest + confirm) -> Beverage Area (snapshot -> drink +
-//             confirm -> posisi kiri/tengah/kanan) -> Living Room (scan ->
-//             search_chair -> offer_seat -> wait_sit -> clear_locks)
+//             name + confirm) -> Beverage Area (snapshot -> drink + confirm ->
+//             posisi kiri/tengah/kanan -> interest + confirm) -> Living Room
+//             (scan -> search_chair -> offer_seat -> wait_sit -> clear_locks)
 //   Guest 2 : Entrance Door -> Beverage Area -> Living Room -> scan ->
 //             search_chair -> offer_seat -> wait_sit -> clear_locks -> reset_yaw
 //             -> RESCAN (antisipasi switching places) -> INTRODUCE_G1_TO_G2
@@ -49,10 +49,8 @@ enum class ReceptionistState {
   APPROACH_GUEST,
   ASK_NAME,
   WAIT_NAME,
-  ASK_INTEREST,
-  WAIT_INTEREST,
-  CONFIRM_GUEST_INFO,
-  WAIT_CONFIRM_GUEST_INFO,
+  CONFIRM_NAME,
+  WAIT_CONFIRM_NAME,
   // Phase 2 — Beverage Area
   NAV_TO_BEVERAGE,
   ASK_DRINK,
@@ -60,6 +58,10 @@ enum class ReceptionistState {
   CONFIRM_DRINK,
   WAIT_CONFIRM_DRINK,
   CHECK_BEVERAGE,
+  ASK_INTEREST,
+  WAIT_INTEREST,
+  CONFIRM_INTEREST,
+  WAIT_CONFIRM_INTEREST,
   // Phase 3 — Living Room & Seat Offering
   NAV_TO_LIVING_ROOM,
   SEARCH_CHAIR,
@@ -89,16 +91,18 @@ static std::string stateToString(ReceptionistState state)
     case ReceptionistState::APPROACH_GUEST:          return "APPROACH_GUEST";
     case ReceptionistState::ASK_NAME:                return "ASK_NAME";
     case ReceptionistState::WAIT_NAME:               return "WAIT_NAME";
-    case ReceptionistState::ASK_INTEREST:            return "ASK_INTEREST";
-    case ReceptionistState::WAIT_INTEREST:           return "WAIT_INTEREST";
-    case ReceptionistState::CONFIRM_GUEST_INFO:      return "CONFIRM_GUEST_INFO";
-    case ReceptionistState::WAIT_CONFIRM_GUEST_INFO: return "WAIT_CONFIRM_GUEST_INFO";
+    case ReceptionistState::CONFIRM_NAME:            return "CONFIRM_NAME";
+    case ReceptionistState::WAIT_CONFIRM_NAME:       return "WAIT_CONFIRM_NAME";
     case ReceptionistState::NAV_TO_BEVERAGE:         return "NAV_TO_BEVERAGE";
     case ReceptionistState::ASK_DRINK:               return "ASK_DRINK";
     case ReceptionistState::WAIT_DRINK:              return "WAIT_DRINK";
     case ReceptionistState::CONFIRM_DRINK:           return "CONFIRM_DRINK";
     case ReceptionistState::WAIT_CONFIRM_DRINK:      return "WAIT_CONFIRM_DRINK";
     case ReceptionistState::CHECK_BEVERAGE:          return "CHECK_BEVERAGE";
+    case ReceptionistState::ASK_INTEREST:            return "ASK_INTEREST";
+    case ReceptionistState::WAIT_INTEREST:           return "WAIT_INTEREST";
+    case ReceptionistState::CONFIRM_INTEREST:        return "CONFIRM_INTEREST";
+    case ReceptionistState::WAIT_CONFIRM_INTEREST:   return "WAIT_CONFIRM_INTEREST";
     case ReceptionistState::NAV_TO_LIVING_ROOM:      return "NAV_TO_LIVING_ROOM";
     case ReceptionistState::SEARCH_CHAIR:            return "SEARCH_CHAIR";
     case ReceptionistState::OFFER_SEAT:              return "OFFER_SEAT";
@@ -556,20 +560,22 @@ private:
       case ReceptionistState::ALIGN_GUEST:
       case ReceptionistState::APPROACH_GUEST:
       case ReceptionistState::ASK_NAME:
-      case ReceptionistState::ASK_INTEREST:
-      case ReceptionistState::CONFIRM_GUEST_INFO:
+      case ReceptionistState::CONFIRM_NAME:
       case ReceptionistState::ASK_DRINK:
       case ReceptionistState::CONFIRM_DRINK:
+      case ReceptionistState::ASK_INTEREST:
+      case ReceptionistState::CONFIRM_INTEREST:
       case ReceptionistState::INTRODUCE_G1_TO_HOST:
       case ReceptionistState::INTRODUCE_G2_TO_HOST:
       case ReceptionistState::INTRODUCE_G1_TO_G2:
       case ReceptionistState::INTRODUCE_G2_TO_G1:
         return "GREETING";
       case ReceptionistState::WAIT_NAME:
-      case ReceptionistState::WAIT_INTEREST:
-      case ReceptionistState::WAIT_CONFIRM_GUEST_INFO:
+      case ReceptionistState::WAIT_CONFIRM_NAME:
       case ReceptionistState::WAIT_DRINK:
       case ReceptionistState::WAIT_CONFIRM_DRINK:
+      case ReceptionistState::WAIT_INTEREST:
+      case ReceptionistState::WAIT_CONFIRM_INTEREST:
         return "LISTENING";
       case ReceptionistState::EVALUATE_SIMILARITY:
         return "HAPPY";
@@ -1472,10 +1478,11 @@ private:
   bool isDialogWaitState(ReceptionistState s) const
   {
     return s == ReceptionistState::WAIT_NAME ||
-           s == ReceptionistState::WAIT_INTEREST ||
-           s == ReceptionistState::WAIT_CONFIRM_GUEST_INFO ||
+           s == ReceptionistState::WAIT_CONFIRM_NAME ||
            s == ReceptionistState::WAIT_DRINK ||
-           s == ReceptionistState::WAIT_CONFIRM_DRINK;
+           s == ReceptionistState::WAIT_CONFIRM_DRINK ||
+           s == ReceptionistState::WAIT_INTEREST ||
+           s == ReceptionistState::WAIT_CONFIRM_INTEREST;
   }
 
   bool canListen() const
@@ -1650,8 +1657,9 @@ private:
     {
       return false;
     }
-    if ((state_.load() == ReceptionistState::WAIT_CONFIRM_GUEST_INFO ||
-         state_.load() == ReceptionistState::WAIT_CONFIRM_DRINK) &&
+    if ((state_.load() == ReceptionistState::WAIT_CONFIRM_NAME ||
+         state_.load() == ReceptionistState::WAIT_CONFIRM_DRINK ||
+         state_.load() == ReceptionistState::WAIT_CONFIRM_INTEREST) &&
         parseYesNoIntent(norm_text) != 0 &&
         !isLikelyNoiseOrPromptEcho(norm_text))
     {
@@ -2265,10 +2273,8 @@ private:
     if (cur != ReceptionistState::SCAN_GUEST_ATTRIBUTES &&
         cur != ReceptionistState::ASK_NAME &&
         cur != ReceptionistState::WAIT_NAME &&
-        cur != ReceptionistState::ASK_INTEREST &&
-        cur != ReceptionistState::WAIT_INTEREST &&
-        cur != ReceptionistState::CONFIRM_GUEST_INFO &&
-        cur != ReceptionistState::WAIT_CONFIRM_GUEST_INFO)
+        cur != ReceptionistState::CONFIRM_NAME &&
+        cur != ReceptionistState::WAIT_CONFIRM_NAME)
     {
       return;
     }
@@ -2706,7 +2712,7 @@ private:
             RCLCPP_INFO(
               get_logger(), "\033[1;32m[DIALOG NAME]\033[0m G%d -> \"%s\" (raw=\"%s\")",
               guest_idx_, parsed_name.c_str(), raw.c_str());
-            transitionTo(ReceptionistState::ASK_INTEREST, "Guest name captured");
+            transitionTo(ReceptionistState::CONFIRM_NAME, "Guest name captured");
           } else {
             RCLCPP_WARN(get_logger(), "[DIALOG NAME] Unrecognized \"%s\"", raw.c_str());
             state_enter_time_ = now();
@@ -2718,69 +2724,22 @@ private:
         }
         break;
 
-      case ReceptionistState::ASK_INTEREST: {
+      case ReceptionistState::CONFIRM_NAME: {
         std::string g_name;
         {
           std::lock_guard<std::mutex> lock(guest_mutex_);
           g_name = current_guest_.name;
         }
         speakAsync(
-          "Nice to meet you, " + g_name +
-          ". What is your interest? Please say: my interest is, then your interest.",
-          [this]() {
-            transitionTo(ReceptionistState::WAIT_INTEREST, "Waiting for guest interest");
-          });
-        break;
-      }
-
-      case ReceptionistState::WAIT_INTEREST:
-        if (has_new_utterance_.exchange(false)) {
-          std::string raw;
-          {
-            std::lock_guard<std::mutex> lock(stt_mutex_);
-            raw = heard_utterance_;
-          }
-          const std::string parsed_interest = parseSlotIntent(raw, "interest");
-          if (!parsed_interest.empty()) {
-            {
-              std::lock_guard<std::mutex> lock(guest_mutex_);
-              current_guest_.interest = parsed_interest;
-              if (guest_idx_ >= 1 && guests_.size() >= static_cast<size_t>(guest_idx_)) {
-                guests_[static_cast<size_t>(guest_idx_ - 1)] = current_guest_;
-              }
-            }
-            RCLCPP_INFO(
-              get_logger(), "\033[1;32m[DIALOG INTEREST]\033[0m G%d -> \"%s\" (raw=\"%s\")",
-              guest_idx_, parsed_interest.c_str(), raw.c_str());
-            transitionTo(ReceptionistState::CONFIRM_GUEST_INFO, "Guest interest captured");
-          } else {
-            RCLCPP_WARN(get_logger(), "[DIALOG INTEREST] Unrecognized \"%s\"", raw.c_str());
-            state_enter_time_ = now();
-            speakAsync("Sorry, please say: my interest is, then your interest.");
-          }
-        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
-          state_enter_time_ = now();
-          speakAsync("Sorry, please say: my interest is, then your interest.");
-        }
-        break;
-
-      case ReceptionistState::CONFIRM_GUEST_INFO: {
-        std::string g_name, g_interest;
-        {
-          std::lock_guard<std::mutex> lock(guest_mutex_);
-          g_name = current_guest_.name;
-          g_interest = current_guest_.interest;
-        }
-        speakAsync(
-          g_name + ", your interest is " + g_interest +
+          "Nice to meet you, " + g_name + ". Your name is " + g_name +
           ". Is that correct? Please say yes, correct, or no, wrong.",
           [this]() {
-            transitionTo(ReceptionistState::WAIT_CONFIRM_GUEST_INFO, "Waiting for guest info confirm");
+            transitionTo(ReceptionistState::WAIT_CONFIRM_NAME, "Waiting for name confirmation");
           });
         break;
       }
 
-      case ReceptionistState::WAIT_CONFIRM_GUEST_INFO:
+      case ReceptionistState::WAIT_CONFIRM_NAME:
         if (has_new_utterance_.exchange(false)) {
           std::string raw;
           {
@@ -2789,7 +2748,7 @@ private:
           }
           const int ans = parseYesNoIntent(raw);
           if (ans == 1) {
-            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> YES", raw.c_str());
+            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> YES", raw.c_str());
             bool already_locked = false;
             {
               std::lock_guard<std::mutex> v_lock(vision_mutex_);
@@ -2810,9 +2769,9 @@ private:
                 }
               }
             }
-            transitionTo(ReceptionistState::NAV_TO_BEVERAGE, "Guest info confirmed");
+            transitionTo(ReceptionistState::NAV_TO_BEVERAGE, "Guest name confirmed");
           } else if (ans == -1) {
-            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> NO", raw.c_str());
+            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> NO", raw.c_str());
             bool keep_locked_attrs = false;
             {
               std::lock_guard<std::mutex> v_lock(vision_mutex_);
@@ -2822,8 +2781,6 @@ private:
               std::lock_guard<std::mutex> lock(guest_mutex_);
               if (keep_locked_attrs) {
                 current_guest_.name.clear();
-                current_guest_.interest.clear();
-                current_guest_.drink.clear();
               } else {
                 resetGuestProfileFields(current_guest_, guest_idx_);
               }
@@ -2838,10 +2795,10 @@ private:
             }
             publishGuestNames();
             speakAsync("Sorry, let us try again. Please say: my name is, then your name.", [this]() {
-              transitionTo(ReceptionistState::WAIT_NAME, "Restarted name & interest");
+              transitionTo(ReceptionistState::WAIT_NAME, "Restarted guest name capture");
             });
           } else {
-            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
+            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
             state_enter_time_ = now();
             speakAsync("Please say yes, correct, or no, wrong.");
           }
@@ -2998,10 +2955,107 @@ private:
         }
 
         speakAsync(report, [this]() {
-          transitionTo(ReceptionistState::NAV_TO_LIVING_ROOM, "Beverage location announced");
+          transitionTo(ReceptionistState::ASK_INTEREST, "Beverage location announced; asking interest");
         });
         break;
       }
+
+      case ReceptionistState::ASK_INTEREST: {
+        std::string g_name;
+        {
+          std::lock_guard<std::mutex> lock(guest_mutex_);
+          g_name = current_guest_.name;
+        }
+        speakAsync(
+          "What is your interest, " + g_name +
+          "? Please say: my interest is, then your interest.",
+          [this]() {
+            transitionTo(ReceptionistState::WAIT_INTEREST, "Waiting for guest interest");
+          });
+        break;
+      }
+
+      case ReceptionistState::WAIT_INTEREST:
+        if (has_new_utterance_.exchange(false)) {
+          std::string raw;
+          {
+            std::lock_guard<std::mutex> lock(stt_mutex_);
+            raw = heard_utterance_;
+          }
+          const std::string parsed_interest = parseSlotIntent(raw, "interest");
+          if (!parsed_interest.empty()) {
+            {
+              std::lock_guard<std::mutex> lock(guest_mutex_);
+              current_guest_.interest = parsed_interest;
+              if (guests_.size() < static_cast<size_t>(guest_idx_)) {
+                guests_.push_back(current_guest_);
+              } else if (guest_idx_ >= 1) {
+                guests_[static_cast<size_t>(guest_idx_ - 1)] = current_guest_;
+              }
+            }
+            RCLCPP_INFO(
+              get_logger(), "\033[1;32m[DIALOG INTEREST]\033[0m G%d -> \"%s\" (raw=\"%s\")",
+              guest_idx_, parsed_interest.c_str(), raw.c_str());
+            transitionTo(ReceptionistState::CONFIRM_INTEREST, "Guest interest captured");
+          } else {
+            RCLCPP_WARN(get_logger(), "[DIALOG INTEREST] Unrecognized \"%s\"", raw.c_str());
+            state_enter_time_ = now();
+            speakAsync("Sorry, please say: my interest is, then your interest.");
+          }
+        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
+          state_enter_time_ = now();
+          speakAsync("Sorry, please say: my interest is, then your interest.");
+        }
+        break;
+
+      case ReceptionistState::CONFIRM_INTEREST: {
+        std::string g_interest;
+        {
+          std::lock_guard<std::mutex> lock(guest_mutex_);
+          g_interest = current_guest_.interest;
+        }
+        speakAsync(
+          "Your interest is " + g_interest +
+          ". Is that correct? Please say yes, correct, or no, wrong.",
+          [this]() {
+            transitionTo(ReceptionistState::WAIT_CONFIRM_INTEREST, "Waiting for interest confirmation");
+          });
+        break;
+      }
+
+      case ReceptionistState::WAIT_CONFIRM_INTEREST:
+        if (has_new_utterance_.exchange(false)) {
+          std::string raw;
+          {
+            std::lock_guard<std::mutex> lock(stt_mutex_);
+            raw = heard_utterance_;
+          }
+          const int ans = parseYesNoIntent(raw);
+          if (ans == 1) {
+            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> YES", raw.c_str());
+            transitionTo(ReceptionistState::NAV_TO_LIVING_ROOM, "Guest interest confirmed");
+          } else if (ans == -1) {
+            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> NO", raw.c_str());
+            {
+              std::lock_guard<std::mutex> lock(guest_mutex_);
+              current_guest_.interest.clear();
+              if (guest_idx_ >= 1 && guests_.size() >= static_cast<size_t>(guest_idx_)) {
+                guests_[static_cast<size_t>(guest_idx_ - 1)].interest.clear();
+              }
+            }
+            speakAsync("Sorry, let us try again. Please say: my interest is, then your interest.", [this]() {
+              transitionTo(ReceptionistState::WAIT_INTEREST, "Restarted guest interest capture");
+            });
+          } else {
+            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
+            state_enter_time_ = now();
+            speakAsync("Please say yes, correct, or no, wrong.");
+          }
+        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
+          state_enter_time_ = now();
+          speakAsync("Please say yes, correct, or no, wrong.");
+        }
+        break;
 
       // ------------------------------------------------------------------------
       // PHASE 3: ESCORT TO LIVING ROOM & OFFER SEAT FIRST
