@@ -83,7 +83,7 @@ receptionist_manager:
   ros__parameters:
     host:
       name: "Fahri"                        # Nama host utama
-      drink: "Coke"                        # Minuman favorit host
+      drink: "Teh Hijau"                   # Minuman favorit host
       interest: "Robotics"                 # Minat hobi host
       gender: "male"                       # Gender profil host
       shirt_color: "black"                 # Warna baju host
@@ -130,22 +130,18 @@ receptionist_manager:
       - "jeffrey"
       - "hezekiel"
     known_drinks:
-      - "orange juice"
-      - "apple juice"
-      - "iced tea"
-      - "green tea"
-      - "mineral water"
-      - "coke"
-      - "cola"
-      - "pepsi"
-      - "sprite"
-      - "fanta"
-      - "milk"
-      - "water"
-      - "coffee"
+      - "teh hijau"
+      - "teh_hijau"
       - "tea"
-      - "juice"
-      - "soda"
+      - "green tea"
+      - "greentea"
+      - "impressed"
+      - "mineral water"
+      - "mineral_water"
+      - "water"
+      - "oyoshi"
+      - "mountain dew"
+      - "mountain_dew"
     known_interests:
       - "artificial intelligence"
       - "playing football"
@@ -190,6 +186,12 @@ vision:
     botol_model: "models/receptionist/water.onnx" # Model botol air
     soda_model: "models/receptionist/soda.onnx" # Model kaleng soda
     milk_model: "models/receptionist/milk.onnx" # Model kotak susu
+    teh_hijau_model: "models/receptionist/teh_hijau.onnx" # Model teh hijau
+    greentea_model: "models/receptionist/greentea.onnx" # Model green tea
+    impressed_model: "models/receptionist/impressed.onnx" # Model impressed
+    mineral_water_model: "models/receptionist/mineral_water.onnx" # Model air mineral
+    oyoshi_model: "models/receptionist/oyoshi.onnx" # Model oyoshi
+    mountain_dew_model: "models/receptionist/mountain_dew.onnx" # Model mountain dew
     drink_min_area: 180.0                  # Luas min minuman
     drink_conf: 0.48                       # Ambang skor minuman
     water_conf: 0.25                       # Ambang skor air

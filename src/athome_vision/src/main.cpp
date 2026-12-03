@@ -2743,6 +2743,12 @@ private:
   YoloDetector sugarbox_yolo_;
   YoloDetector soda_yolo_;
   YoloDetector milk_yolo_;
+  YoloDetector teh_hijau_yolo_;
+  YoloDetector greentea_yolo_;
+  YoloDetector impressed_yolo_;
+  YoloDetector mineral_water_yolo_;
+  YoloDetector oyoshi_yolo_;
+  YoloDetector mountain_dew_yolo_;
   YoloDetector chair_yolo_;
   YoloDetector hat_yolo_;
   YoloDetector glasses_yolo_;
@@ -2844,6 +2850,12 @@ ZedNode::ZedNode()
   declare_parameter("pringles_model", std::string("models/pringles.onnx"));
   declare_parameter("sugarbox_model", std::string("models/sugarbox.onnx"));
   declare_parameter("milk_model", std::string("models/milk.onnx"));
+  declare_parameter("teh_hijau_model", std::string("models/teh_hijau.onnx"));
+  declare_parameter("greentea_model", std::string("models/greentea.onnx"));
+  declare_parameter("impressed_model", std::string("models/impressed.onnx"));
+  declare_parameter("mineral_water_model", std::string("models/mineral_water.onnx"));
+  declare_parameter("oyoshi_model", std::string("models/oyoshi.onnx"));
+  declare_parameter("mountain_dew_model", std::string("models/mountain_dew.onnx"));
   declare_parameter("enable_drinks", true);
   declare_parameter("chair_model", std::string(""));
   declare_parameter("enable_chair", true);
@@ -3342,6 +3354,20 @@ void ZedNode::loadModels()
       const float water_conf = static_cast<float>(get_parameter("water_conf").as_double());
       loadYolo(botol_yolo_, get_parameter("botol_model").as_string(),
         {"models/water.onnx", "models/botol.onnx"}, "water", water_conf, nms, size);
+
+      // Model minuman baru untuk Receptionist
+      loadYolo(teh_hijau_yolo_, get_parameter("teh_hijau_model").as_string(),
+        {"models/teh_hijau.onnx"}, "teh_hijau", drink_conf, nms, size);
+      loadYolo(greentea_yolo_, get_parameter("greentea_model").as_string(),
+        {"models/greentea.onnx"}, "greentea", drink_conf, nms, size);
+      loadYolo(impressed_yolo_, get_parameter("impressed_model").as_string(),
+        {"models/impressed.onnx"}, "impressed", drink_conf, nms, size);
+      loadYolo(mineral_water_yolo_, get_parameter("mineral_water_model").as_string(),
+        {"models/mineral_water.onnx"}, "mineral_water", water_conf, nms, size);
+      loadYolo(oyoshi_yolo_, get_parameter("oyoshi_model").as_string(),
+        {"models/oyoshi.onnx"}, "oyoshi", drink_conf, nms, size);
+      loadYolo(mountain_dew_yolo_, get_parameter("mountain_dew_model").as_string(),
+        {"models/mountain_dew.onnx"}, "mountain_dew", drink_conf, nms, size);
     }
 
     // Pringles, Cracker & Sugar hanya dimuat jika mode Restaurant atau All
@@ -3753,8 +3779,10 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
     dets.clear();
     std::vector<YoloDetector *> active_detectors;
     if (is_receptionist_ && !is_restaurant_) {
-      // Receptionist: HANYA deteksi soda, milk, dan water
-      active_detectors = {&soda_yolo_, &milk_yolo_, &botol_yolo_};
+      // Receptionist: deteksi teh hijau, greentea, impressed, mineral water, oyoshi, mountain dew
+      active_detectors = {
+        &teh_hijau_yolo_, &greentea_yolo_, &impressed_yolo_,
+        &mineral_water_yolo_, &oyoshi_yolo_, &mountain_dew_yolo_};
     } else if (is_restaurant_ && !is_receptionist_) {
       // Restaurant: HANYA deteksi soda, pringles, sugar, cracker, dan milk
       active_detectors = {&soda_yolo_, &pringles_yolo_, &sugarbox_yolo_, &cracker_yolo_, &milk_yolo_};
@@ -3775,14 +3803,12 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
         for (auto & item : found) {
           if (item.label == "cracker_box" || item.label == "crackerbox") item.label = "cracker";
           if (item.label == "sugar_box" || item.label == "sugarbox") item.label = "sugar";
-          if (item.label == "bottle" || item.label == "botol" ||
-              item.label == "mineral_water" || item.label == "mineral water")
-          {
-            item.label = "water";
-          }
+          if (item.label == "bottle" || item.label == "botol") item.label = "water";
 
           if (is_receptionist_ && !is_restaurant_) {
-            if (item.label != "milk" && item.label != "water" && item.label != "soda") continue;
+            static const std::unordered_set<std::string> kReceptionistDrinks = {
+              "teh_hijau", "greentea", "impressed", "mineral_water", "oyoshi", "mountain_dew"};
+            if (kReceptionistDrinks.count(item.label) == 0) continue;
           } else if (is_restaurant_ && !is_receptionist_) {
             if (item.label != "soda" && item.label != "pringles" &&
                 item.label != "sugar" && item.label != "cracker" && item.label != "milk")
@@ -3801,6 +3827,10 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
           if (item.label == "pringles" && (ar < 1.1f || ar > 3.8f)) continue;
           if ((item.label == "cracker" || item.label == "sugar") && (ar < 0.5f || ar > 2.6f)) continue;
           if (item.label == "milk" && (ar < 0.8f || ar > 3.5f)) continue;
+          if ((item.label == "teh_hijau" || item.label == "greentea" ||
+               item.label == "impressed" || item.label == "mineral_water" ||
+               item.label == "oyoshi" || item.label == "mountain_dew") &&
+              (ar < 0.35f || ar > 6.0f)) continue;
 
           filtered.push_back(item);
         }
@@ -3844,6 +3874,11 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
   }
 
   const float water_conf_param = static_cast<float>(get_parameter("water_conf").as_double());
+  auto isBottleLike = [](const std::string & label) {
+      return label == "water" || label == "mineral_water" ||
+             label == "teh_hijau" || label == "greentea" ||
+             label == "impressed" || label == "oyoshi" || label == "mountain_dew";
+    };
   preview_drinks_.clear();
   std::string data;
   for (const auto & det : dets) {
@@ -3855,7 +3890,7 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
     // 4. Validasi jarak 3D dan dimensi fisik objek (mencegah false positive pada meja, dinding, atau orang)
     if (ok) {
       if (dist > drink_max_dist_) {
-        if (det.label == "water") {
+        if (isBottleLike(det.label)) {
           // Botol air transparan: sinar stereo sering menembus botol dan mengenai dinding/lantai belakang (> drink_max_dist_).
           // Jangan dibuang! Jadikan fallback 2D (tanpa depth).
           ok = false;
@@ -3867,7 +3902,7 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
         const double real_h = (det.rect.height * x) / 530.0;
         // Objek makanan / kaleng minuman berukuran maksimal lebar 35cm, tinggi 45cm
         if (real_w > 0.35 || real_h > 0.45 || real_w < 0.015 || real_h < 0.025) {
-          if (det.label == "water") {
+          if (isBottleLike(det.label)) {
             // Refraksi/kedalaman latar belakang membuat estimasi dimensi 3D water tidak wajar
             ok = false;
           } else {
@@ -3880,7 +3915,7 @@ void ZedNode::processDrinks(const cv::Mat & bgr, const sl::Mat & cloud)
     if (!ok) {
       // Botol air mineral transparan sering menghasilkan depth NaN atau refraksi tembus;
       // izinkan fallback 2D untuk water mulai skor water_conf agar tetap terdeteksi.
-      const float min_no_depth = (det.label == "water") ? water_conf_param : 0.65f;
+      const float min_no_depth = isBottleLike(det.label) ? water_conf_param : 0.65f;
       if (det.score < min_no_depth) continue;
       if (det.rect.area() < 1200 || det.rect.height < 40) continue;
     }
@@ -6008,19 +6043,17 @@ void ZedNode::showPreview(
       cv::circle(canvas, cv::Point(cx, cy), 4, cv::Scalar(255, 255, 0), -1);
       cv::line(canvas, cv::Point(cx, cy), cv::Point(W / 2, H), cv::Scalar(0, 69, 255), 2);
 
-      // Banner label teks singkat di atas bounding box khusus untuk model target:
-      // pringles, cracker, soda, sugar, milk, water
+      // Banner label teks singkat di atas bounding box khusus untuk model target
       std::string norm_label = d.label;
       if (norm_label == "cracker_box" || norm_label == "crackerbox") norm_label = "cracker";
       if (norm_label == "sugar_box" || norm_label == "sugarbox") norm_label = "sugar";
-      if (norm_label == "bottle" || norm_label == "botol" ||
-          norm_label == "mineral_water" || norm_label == "mineral water")
-      {
-        norm_label = "water";
-      }
+      if (norm_label == "bottle" || norm_label == "botol") norm_label = "water";
 
       if (norm_label == "soda" || norm_label == "pringles" || norm_label == "cracker" ||
-          norm_label == "sugar" || norm_label == "milk" || norm_label == "water")
+          norm_label == "sugar" || norm_label == "milk" || norm_label == "water" ||
+          norm_label == "teh_hijau" || norm_label == "greentea" ||
+          norm_label == "impressed" || norm_label == "mineral_water" ||
+          norm_label == "oyoshi" || norm_label == "mountain_dew")
       {
         std::string banner_text = norm_label;
         if (d.has_pos) {
@@ -6354,9 +6387,12 @@ void ZedNode::printSummaryLog()
         lines.push_back(cv::format("  %s: 0.00, 0.00 (0.00m)", name));
       }
     };
-    log_drink("soda", find_drink("soda"));
-    log_drink("milk", find_drink("milk"));
-    log_drink("water", find_drink("water", "bottle", "mineral water"));
+    log_drink("teh_hijau", find_drink("teh_hijau"));
+    log_drink("greentea", find_drink("greentea"));
+    log_drink("impressed", find_drink("impressed"));
+    log_drink("mineral_water", find_drink("mineral_water", "mineral water", "water"));
+    log_drink("oyoshi", find_drink("oyoshi"));
+    log_drink("mountain_dew", find_drink("mountain_dew", "mountain dew"));
 
     // 5. Chair
     const PrevChair * best_chair = nullptr;

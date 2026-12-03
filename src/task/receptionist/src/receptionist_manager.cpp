@@ -932,6 +932,21 @@ private:
     {
       return "water";
     }
+    if (n == "teh hijau" || n == "tehijau" || n == "tea") {
+      return "teh hijau";
+    }
+    if (n == "green tea" || n == "greentea") {
+      return "green tea";
+    }
+    if (n == "mountain dew" || n == "mountaindew" || n == "dew") {
+      return "mountain dew";
+    }
+    if (n == "impressed" || n == "impress") {
+      return "impressed";
+    }
+    if (n == "oyoshi") {
+      return "oyoshi";
+    }
     if (n == "cheezit" || n == "cheez it") {
       return "cheez it";
     }
@@ -1877,7 +1892,12 @@ private:
         {"orange choose", "Orange Juice"}, {"apple choose", "Apple Juice"},
         {"watter", "Water"}, {"kofi", "Coffee"}, {"copi", "Coffee"},
         {"spread", "Sprite"}, {"fenta", "Fanta"}, {"pepsy", "Pepsi"},
-        {"crackers", "Cracker Box"}
+        {"crackers", "Cracker Box"},
+        {"teh", "Teh Hijau"}, {"tehijau", "Teh Hijau"},
+        {"green tee", "Green Tea"}, {"green tea", "Green Tea"},
+        {"mineral", "Mineral Water"}, {"mineral water", "Mineral Water"},
+        {"mountain do", "Mountain Dew"}, {"mountain dew", "Mountain Dew"},
+        {"impres", "Impressed"}, {"oyo", "Oyoshi"}
       };
       for (const auto & drink : known_drinks_) {
         if (containsWholePhrase(norm, drink) && !isNegated(drink)) return formatDrink(drink);
