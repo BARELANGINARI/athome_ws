@@ -291,10 +291,12 @@ void nucleo::controlLoop()
       out = "\033[1;34m[HARDWARE]\033[0m";
     }
 
-    char buf[128];
-    std::snprintf(buf, sizeof(buf), "\n  Vel: vx=%.2f, vy=%.2f, w=%.2f\n  Motor: L=%d, R=%d, B=%d",
+    char buf[192];
+    std::snprintf(buf, sizeof(buf),
+      "\n  Vel: vx=%.2f, vy=%.2f, w=%.2f\n  Motor: L=%d, R=%d, B=%d\n  Encoder: L=%d, R=%d, B=%d",
       shaped.vx, shaped.vy, shaped.w,
-      pc2stm.MKiri, pc2stm.MKanan, pc2stm.MBelakang);
+      pc2stm.MKiri, pc2stm.MKanan, pc2stm.MBelakang,
+      snap.EKiri, snap.Ekanan, snap.Ebelakang);
     out += buf;
     RCLCPP_INFO(get_logger(), "%s", out.c_str());
   }

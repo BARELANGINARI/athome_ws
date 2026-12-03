@@ -84,7 +84,7 @@ controller_server:
       stateful: True                     # Stateful goal checking
       plugin: "nav2_controller::SimpleGoalChecker" # Goal checker plugin
       xy_goal_tolerance: 0.40            # Goal XY position tolerance (m)
-      yaw_goal_tolerance: 0.35           # Goal yaw orientation tolerance (rad, ~20 derajat agar cepat selesai tanpa putar-putar lama)
+      yaw_goal_tolerance: 0.15           # Goal yaw orientation tolerance (rad, ~20 derajat agar cepat selesai tanpa putar-putar lama)
 
     FollowPath:
       plugin: "nav2_rotation_shim_controller::RotationShimController" # Rotation Shim Controller (putar haluan menghadap path terlebih dahulu)
@@ -176,7 +176,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer" # Safety buffer layer around obstacles
         cost_scaling_factor: 10.0        # Diturunkan dari 25.0 ke 10.0 agar medan tolak rintangan menyebar lebih luas dan landai
-        inflation_radius: 0.30           # Dinaikkan dari 0.35m ke 0.48m agar jarak aman avoidance bertambah (+24cm di luar bodi robot)
+        inflation_radius: 0.32           # Dinaikkan dari 0.35m ke 0.48m agar jarak aman avoidance bertambah (+24cm di luar bodi robot)
       always_send_full_costmap: True     # Send full costmap on publish
 
 # ---------------------------------------------------------------------
@@ -218,7 +218,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer" # Wall & obstacle inflation layer
         cost_scaling_factor: 12.0        # Diturunkan dari 25.0 ke 12.0 agar rute global berjarak dari dinding
-        inflation_radius: 0.30           # Dinaikkan dari 0.35m ke 0.48m (+24cm di luar bodi robot)
+        inflation_radius: 0.32           # Dinaikkan dari 0.35m ke 0.48m (+24cm di luar bodi robot)
       always_send_full_costmap: True     # Send full costmap on publish
 
 # ---------------------------------------------------------------------
