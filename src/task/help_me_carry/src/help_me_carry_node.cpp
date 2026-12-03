@@ -1745,7 +1745,7 @@ private:
   {
     is_following_ = false;
     is_homing_active_ = false;
-    is_nav_active_ = false;
+    is_nav_active_ = false; 
     is_moving_ = false;
     has_moved_once_ = false;
     in_stop_threshold_ = false;

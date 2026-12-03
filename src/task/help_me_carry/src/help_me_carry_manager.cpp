@@ -1325,7 +1325,7 @@ private:
         auto onPartDone = [this, sync]() {
           if (sync->remaining.fetch_sub(1) == 1) {
             busy_ = false;
-            bool ok = false;
+            bool ok = false; 
             std::string msg;
             {
               std::lock_guard<std::mutex> lk(sync->mtx);
