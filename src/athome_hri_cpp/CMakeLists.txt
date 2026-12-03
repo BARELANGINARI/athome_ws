@@ -132,6 +132,7 @@ add_executable(stt_engine_node
   src/audio_enhancer.cpp
   src/audio_capture.cpp
   src/neural_vad.cpp
+  src/yamnet_bell_detector.cpp
   src/whisper_asr.cpp
   src/stt_engine_node.cpp
 )
