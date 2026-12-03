@@ -1749,7 +1749,7 @@ private:
     is_moving_ = false;
     has_moved_once_ = false;
     in_stop_threshold_ = false;
-    has_session_op_start_map_ = false;
+    has_session_op_start_map_ = false; 
     session_op_start_map_x_ = 0.0;
     session_op_start_map_y_ = 0.0;
     max_op_displacement_ = 0.0;
