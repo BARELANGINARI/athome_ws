@@ -8,11 +8,10 @@
 //             name & interest + confirm) -> Beverage Area (snapshot -> drink +
 //             confirm -> posisi kiri/tengah/kanan) -> Living Room (scan ->
 //             search_chair -> offer_seat -> wait_sit -> clear_locks)
-//   Guest 2 : Entrance Door -> Beverage Area -> ucapkan deskripsi visual Guest 1
-//             -> Living Room -> scan -> search_chair -> offer_seat -> wait_sit
-//             -> clear_locks -> reset_yaw -> RESCAN (antisipasi switching places)
-//             -> INTRODUCE_G1_TO_G2 -> INTRODUCE_G2_TO_G1 -> EVALUATE_SIMILARITY
-//             -> clear_locks -> FINISH_TASK
+//   Guest 2 : Entrance Door -> Beverage Area -> Living Room -> scan ->
+//             search_chair -> offer_seat -> wait_sit -> clear_locks -> reset_yaw
+//             -> RESCAN (antisipasi switching places) -> INTRODUCE_G1_TO_G2
+//             -> INTRODUCE_G2_TO_G1 -> EVALUATE_SIMILARITY -> clear_locks -> FINISH_TASK
 // ==============================================================================
 
 #include <algorithm>
@@ -329,8 +328,8 @@ public:
   }
 
 private:
-  // Ambang konsensus atribut visual yang lebih longgar agar pengenalan atribut lebih mudah
-  static constexpr int kMinAttrSamples = 1;
+  // Ambang konsensus atribut visual agar hanya atribut stabil yang lolos
+  static constexpr int kMinAttrSamples = 3;
   static constexpr double kMinAttrConsensusRatio = 0.35;
 
   template<typename T>
@@ -395,7 +394,6 @@ private:
   std::vector<std::string> known_interests_;
   ReceptionistState after_return_living_room_state_{ReceptionistState::SEARCH_CHAIR};
   bool return_yaw_only_{false};
-  bool g1_desc_announced_{false};
   bool look_camera_g1_announced_{false};
   bool look_camera_g2_announced_{false};
 
@@ -644,7 +642,6 @@ private:
     face_host_retries_ = 0;
     face_g1_retries_ = 0;
     face_g2_retries_ = 0;
-    g1_desc_announced_ = false;
     look_camera_g1_announced_ = false;
     look_camera_g2_announced_ = false;
 
@@ -1141,7 +1138,7 @@ private:
       total_frames = attr_total_frames_;
     }
 
-    auto pickConsensus = [](
+    auto pickConsensus = [total_frames](
       const std::unordered_map<std::string, int> & counts,
       int & out_best_cnt,
       int & out_total) -> std::string
@@ -1156,7 +1153,10 @@ private:
           best_val = kv.first;
         }
       }
-      if (out_total < kMinAttrSamples || out_best_cnt == 0) {
+      if (total_frames < kMinAttrSamples || out_total < kMinAttrSamples ||
+          out_best_cnt < kMinAttrSamples ||
+          (static_cast<double>(out_best_cnt) / static_cast<double>(out_total)) < kMinAttrConsensusRatio)
+      {
         return "";
       }
       return best_val;
@@ -1235,7 +1235,7 @@ private:
       current_guest_.has_glasses ? "yes" : "no", glasses_cnt, total_frames);
   }
 
-  static std::string formatPersonDescription(const PersonProfile & person)
+  [[maybe_unused]] static std::string formatPersonDescription(const PersonProfile & person)
   {
     const bool has_gender = !isPlaceholderAttr(person.gender) &&
                             (person.gender == "male" || person.gender == "female");
@@ -1258,13 +1258,17 @@ private:
       verb = "is";
     }
 
+    constexpr size_t kMaxSpokenAttrs = 4;
+    size_t attr_count = 0;
+
     std::vector<std::string> parts;
-    if (has_gender) {
+    if (has_gender && attr_count < kMaxSpokenAttrs) {
       parts.push_back(person.gender);
+      ++attr_count;
     }
 
     std::vector<std::string> wearing_items;
-    if (has_shirt) {
+    if (has_shirt && attr_count < kMaxSpokenAttrs) {
       std::string shirt = person.shirt_color;
       if (shirt.find("shirt") == std::string::npos &&
           shirt.find("attire") == std::string::npos &&
@@ -1276,8 +1280,9 @@ private:
         (shirt.find("attire") != std::string::npos || shirt.find("clothes") != std::string::npos)
         ? shirt : ("a " + shirt);
       wearing_items.push_back(shirt_phrase);
+      ++attr_count;
     }
-    if (has_pants) {
+    if (has_pants && attr_count < kMaxSpokenAttrs) {
       std::string pants = person.pants_color;
       if (pants.find("pants") == std::string::npos &&
           pants.find("trousers") == std::string::npos &&
@@ -1287,12 +1292,15 @@ private:
         pants += " pants";
       }
       wearing_items.push_back(pants);
+      ++attr_count;
     }
-    if (has_hat) {
+    if (has_hat && attr_count < kMaxSpokenAttrs) {
       wearing_items.push_back("a hat");
+      ++attr_count;
     }
-    if (has_glasses) {
+    if (has_glasses && attr_count < kMaxSpokenAttrs) {
       wearing_items.push_back("glasses");
+      ++attr_count;
     }
     if (!wearing_items.empty()) {
       std::string wearing_str = wearing_items[0];
@@ -1307,7 +1315,7 @@ private:
       parts.push_back("wearing " + wearing_str);
     }
 
-    if (has_hair) {
+    if (has_hair && attr_count < kMaxSpokenAttrs) {
       const std::string hair_color_norm = normalize(person.hair_color);
       const std::string hair_len_norm = normalize(person.hair_length);
       const std::string hair_style_norm = normalize(person.hair_style);
@@ -1315,31 +1323,38 @@ private:
           hair_color_norm.find("bald") != std::string::npos)
       {
         parts.push_back("with bald hair");
+        ++attr_count;
       } else {
         std::string hair_desc;
-        if (has_hair_length && hair_color_norm.find(hair_len_norm) == std::string::npos) {
+        if (has_hair_length && attr_count < kMaxSpokenAttrs &&
+            hair_color_norm.find(hair_len_norm) == std::string::npos)
+        {
           hair_desc += person.hair_length;
+          ++attr_count;
         }
-        if (has_hair_style && hair_color_norm.find(hair_style_norm) == std::string::npos) {
+        if (has_hair_style && attr_count < kMaxSpokenAttrs &&
+            hair_color_norm.find(hair_style_norm) == std::string::npos)
+        {
           if (!hair_desc.empty()) hair_desc += " ";
           hair_desc += person.hair_style;
+          ++attr_count;
         }
-        if (has_hair_color) {
+        if (has_hair_color && attr_count < kMaxSpokenAttrs) {
           if (!hair_desc.empty()) hair_desc += " ";
           hair_desc += person.hair_color;
+          ++attr_count;
         }
-        if (hair_desc.find("hair") == std::string::npos) {
-          hair_desc += " hair";
+        if (!hair_desc.empty()) {
+          if (hair_desc.find("hair") == std::string::npos) {
+            hair_desc += " hair";
+          }
+          parts.push_back("with " + hair_desc);
         }
-        parts.push_back("with " + hair_desc);
       }
     }
 
-    if (!has_hat) {
-      parts.push_back("no use hat");
-    }
-    if (!has_glasses) {
-      parts.push_back("no use glasses");
+    if (parts.empty()) {
+      return "";
     }
 
     std::string out = pronoun + " " + verb + " " + parts[0];
@@ -2998,20 +3013,6 @@ private:
           return;
         }
 
-        std::string escort_msg = "Please follow me to the living room.";
-        bool include_g1_desc = false;
-        {
-          std::lock_guard<std::mutex> lock(guest_mutex_);
-          if (guest_idx_ == 2 && !guests_.empty() && !g1_desc_announced_) {
-            const std::string g1_desc = formatPersonDescription(guests_[0]);
-            escort_msg += " The first guest is " + guests_[0].name + ".";
-            if (!g1_desc.empty()) {
-              escort_msg += " " + g1_desc + ".";
-            }
-            include_g1_desc = true;
-          }
-        }
-
         navigateTo("living_room", [this](bool success) {
           if (!success) return;
           search_chair_retries_ = 0;
@@ -3025,12 +3026,8 @@ private:
             ReceptionistState::SEARCH_CHAIR,
             "Arrived at living_room; searching chair");
         });
-        // Optional Goal 2: ucapkan ajakan + deskripsi Guest 1 secara paralel sejak navigasi dimulai
         if (service_busy_.load()) {
-          if (include_g1_desc) {
-            g1_desc_announced_ = true;
-          }
-          speakAsync(escort_msg);
+          speakAsync("Please follow me to the living room.");
         }
         break;
       }
