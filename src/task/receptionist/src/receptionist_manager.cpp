@@ -7,11 +7,11 @@
 //   Guest 1 : Entrance Door (align -> scan 3 atribut konsensus -> approach ->
 //             name) -> Beverage Area (snapshot -> drink ->
 //             cek ketersediaan minuman -> interest) -> Living Room
-//             (scan -> search_chair -> offer_seat -> wait_sit -> clear_locks)
-//   Guest 2 : Entrance Door -> Beverage Area -> Living Room -> scan ->
-//             search_chair -> offer_seat -> wait_sit -> clear_locks -> reset_yaw
-//             -> RESCAN (antisipasi switching places) -> INTRODUCE_G1_TO_G2
-//             -> INTRODUCE_G2_TO_G1 -> EVALUATE_SIMILARITY -> clear_locks -> FINISH_TASK
+//             (search_chair -> offer_seat -> wait_sit -> reset_yaw -> INTRODUCE_G1_TO_HOST)
+//   Guest 2 : Entrance Door -> Beverage Area -> Living Room ->
+//             (search_chair -> offer_seat -> wait_sit -> reset_yaw ->
+//             INTRODUCE_G2_TO_HOST -> reset_yaw -> INTRODUCE_G1_TO_G2 ->
+//             reset_yaw -> EVALUATE_SIMILARITY -> clear_locks -> FINISH_TASK)
 // ==============================================================================
 
 #include <algorithm>
@@ -67,7 +67,6 @@ enum class ReceptionistState {
   INTRODUCE_G1_TO_HOST,
   INTRODUCE_G2_TO_HOST,
   INTRODUCE_G1_TO_G2,
-  INTRODUCE_G2_TO_G1,
   EVALUATE_SIMILARITY,
   // Phase 5 — Terminal States
   FINISH_TASK,
@@ -101,7 +100,6 @@ static std::string stateToString(ReceptionistState state)
     case ReceptionistState::INTRODUCE_G1_TO_HOST:    return "INTRODUCE_G1_TO_HOST";
     case ReceptionistState::INTRODUCE_G2_TO_HOST:    return "INTRODUCE_G2_TO_HOST";
     case ReceptionistState::INTRODUCE_G1_TO_G2:      return "INTRODUCE_G1_TO_G2";
-    case ReceptionistState::INTRODUCE_G2_TO_G1:      return "INTRODUCE_G2_TO_G1";
     case ReceptionistState::EVALUATE_SIMILARITY:     return "EVALUATE_SIMILARITY";
     case ReceptionistState::FINISH_TASK:             return "FINISH_TASK";
     case ReceptionistState::COMPLETED:               return "COMPLETED";
@@ -295,8 +293,6 @@ public:
       "/receptionist/host", rclcpp::ServicesQoS(), callback_group_);
     face_guest1_client_ = create_client<Trigger>(
       "/receptionist/guest1", rclcpp::ServicesQoS(), callback_group_);
-    face_guest2_client_ = create_client<Trigger>(
-      "/receptionist/guest2", rclcpp::ServicesQoS(), callback_group_);
     adjust_guest_client_ = create_client<Trigger>(
       "/receptionist/adjust_guest", rclcpp::ServicesQoS(), callback_group_);
     approach_guest_client_ = create_client<Trigger>(
@@ -399,14 +395,12 @@ private:
   int search_chair_retries_{0};
   int face_host_retries_{0};
   int face_g1_retries_{0};
-  int face_g2_retries_{0};
   std::vector<std::string> known_names_;
   std::vector<std::string> known_drinks_;
   std::vector<std::string> known_interests_;
   ReceptionistState after_return_living_room_state_{ReceptionistState::SEARCH_CHAIR};
   bool return_yaw_only_{false};
   bool look_camera_g1_announced_{false};
-  bool look_camera_g2_announced_{false};
 
   int camera_width_{0};
 
@@ -498,7 +492,6 @@ private:
   TriggerClient::SharedPtr search_chair_client_;
   TriggerClient::SharedPtr face_host_client_;
   TriggerClient::SharedPtr face_guest1_client_;
-  TriggerClient::SharedPtr face_guest2_client_;
   TriggerClient::SharedPtr adjust_guest_client_;
   TriggerClient::SharedPtr approach_guest_client_;
   TriggerClient::SharedPtr rotate_left_client_;
@@ -579,7 +572,6 @@ private:
       case ReceptionistState::INTRODUCE_G1_TO_HOST:
       case ReceptionistState::INTRODUCE_G2_TO_HOST:
       case ReceptionistState::INTRODUCE_G1_TO_G2:
-      case ReceptionistState::INTRODUCE_G2_TO_G1:
         return "GREETING";
       case ReceptionistState::WAIT_DOORBELL:
       case ReceptionistState::WAIT_NAME:
@@ -656,9 +648,7 @@ private:
     search_chair_retries_ = 0;
     face_host_retries_ = 0;
     face_g1_retries_ = 0;
-    face_g2_retries_ = 0;
     look_camera_g1_announced_ = false;
-    look_camera_g2_announced_ = false;
 
     if (person_name_pub_) {
       std_msgs::msg::String m;
@@ -874,17 +864,6 @@ private:
         if (on_finished) on_finished(success, msg);
       },
       35.0);
-  }
-
-  void faceGuest2(std::function<void(bool, const std::string &)> on_finished)
-  {
-    callTrigger(
-      face_guest2_client_, "/receptionist/guest2",
-      [this, on_finished](bool success, const std::string & msg) {
-        RCLCPP_INFO(get_logger(), "[GUEST 2] %s (%s)", success ? "OK" : "WARN", msg.c_str());
-        if (on_finished) on_finished(success, msg);
-      },
-      25.0);
   }
 
   void clearLivingRoomLocks(std::function<void()> on_finished)
@@ -2947,9 +2926,7 @@ private:
           search_chair_retries_ = 0;
           face_host_retries_ = 0;
           face_g1_retries_ = 0;
-          face_g2_retries_ = 0;
           look_camera_g1_announced_ = false;
-          look_camera_g2_announced_ = false;
           // Langsung cari kursi setelah tiba di ruang tamu
           transitionTo(
             ReceptionistState::SEARCH_CHAIR,
@@ -3005,7 +2982,7 @@ private:
             cg_name + ") occupied the indicated chair.");
 
           // Pertahankan yaw kursi yang sudah dikunci oleh /search_chair (guest_1 & guest_2)
-          // hingga fase perkenalan (INTRODUCE_G1_TO_G2 / INTRODUCE_G2_TO_G1) selesai
+          // hingga fase perkenalan (INTRODUCE_G1_TO_HOST / INTRODUCE_G2_TO_HOST / INTRODUCE_G1_TO_G2) selesai
           if (guest_idx_ == 1) {
             if (host_.name.empty()) {
               initCurrentGuest(2);
@@ -3219,22 +3196,8 @@ private:
             break;
           }
         }
-        // Melakukan scaning untuk mencari tamu pertama
-        if (!look_camera_g1_announced_) {
-          look_camera_g1_announced_ = true;
-          speakAsync("Please look to my camera.");
-        }
-        faceGuest1([this](bool success, const std::string & /*msg*/) {
-          if (!success && face_g1_retries_ < 1) {
-            face_g1_retries_++;
-            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
-            return_yaw_only_ = true;
-            transitionTo(
-              ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Face Guest 1 failed; resetting yaw for 1x retry");
-            return;
-          }
 
+        auto speakG2ToG1 = [this]() {
           PersonProfile guest1, guest2;
           {
             std::lock_guard<std::mutex> lock(guest_mutex_);
@@ -3249,73 +3212,48 @@ private:
           }
 
           const std::string text =
-            "hello, " + guest1.name + ", this is " + guest2.name + ". " +
+            "Hello " + guest1.name + ", this is " + guest2.name + ". " +
             guest2.name + "'s favorite drink is " + guest2.drink +
             ", and interest is " + guest2.interest + ".";
-
-          speakAsync(text, [this]() {
-            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G2_TO_G1;
-            return_yaw_only_ = true;
-            transitionTo(
-              ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Introduced Guest 2 to Guest 1; resetting yaw before introducing Guest 1 to Guest 2");
-          });
-        });
-        break;
-      }
-
-      case ReceptionistState::INTRODUCE_G2_TO_G1: {
-        {
-          std::lock_guard<std::mutex> lock(guest_mutex_);
-          if (guests_.size() < 2) {
-            clearLivingRoomLocks([this]() {
-              transitionTo(ReceptionistState::FINISH_TASK, "Skipped intro (missing profile)");
-            });
-            break;
-          }
-        }
-
-        if (!look_camera_g2_announced_) {
-          look_camera_g2_announced_ = true;
-          speakAsync("Please look to my camera.");
-        }
-        faceGuest2([this](bool success, const std::string & /*msg*/) {
-          if (!success && face_g2_retries_ < 1) {
-            face_g2_retries_++;
-            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G2_TO_G1;
-            return_yaw_only_ = true;
-            transitionTo(
-              ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Face Guest 2 failed; resetting yaw for 1x retry");
-            return;
-          }
-
-          PersonProfile guest1, guest2;
-          {
-            std::lock_guard<std::mutex> lock(guest_mutex_);
-            if (guests_.size() < 2) {
-              clearLivingRoomLocks([this]() {
-                transitionTo(ReceptionistState::FINISH_TASK, "Missing guest profile");
-              });
-              return;
-            }
-            guest1 = guests_[0];
-            guest2 = guests_[1];
-          }
-
-          const std::string text =
-            "hello, " + guest2.name + ", this is " + guest1.name + ". " +
-            guest1.name + "'s favorite drink is " + guest1.drink +
-            ", and interest is " + guest1.interest + ".";
 
           speakAsync(text, [this]() {
             after_return_living_room_state_ = ReceptionistState::EVALUATE_SIMILARITY;
             return_yaw_only_ = true;
             transitionTo(
               ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Introduced Guest 1 to Guest 2; resetting yaw before evaluating similarity");
+              "Introduced Guest 2 to Guest 1; resetting yaw before evaluating similarity");
           });
-        });
+        };
+
+        auto runFaceGuest1 = [this, speakG2ToG1]() {
+          if (face_guest1_client_ && face_guest1_client_->service_is_ready()) {
+            faceGuest1([this, speakG2ToG1](bool success, const std::string & /*msg*/) {
+              if (!success && face_g1_retries_ < 1) {
+                face_g1_retries_++;
+                after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
+                return_yaw_only_ = true;
+                transitionTo(
+                  ReceptionistState::RETURN_TO_LIVING_ROOM,
+                  "Face Guest 1 failed; resetting yaw for 1x retry");
+                return;
+              }
+              speakG2ToG1();
+            });
+          } else {
+            RCLCPP_WARN(
+              get_logger(),
+              "[GUEST 1] Service '/receptionist/guest1' not ready; speaking at default living_room yaw.");
+            speakG2ToG1();
+          }
+        };
+
+        // Rangkai TTS prompt kamera sebelum memanggil faceGuest1 agar tidak race dengan ucapan perkenalan
+        if (!look_camera_g1_announced_) {
+          look_camera_g1_announced_ = true;
+          speakAsync("Please look to my camera.", runFaceGuest1);
+        } else {
+          runFaceGuest1();
+        }
         break;
       }
 
