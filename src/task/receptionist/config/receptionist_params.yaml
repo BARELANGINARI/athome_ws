@@ -6,11 +6,11 @@ receptionist_node:
       y: 0.1                               # Posisi Y pintu
       yaw: 180.0                           # Sudut hadap pintu
     beverage_area:
-      x: 4.9                               # Posisi X minuman
+      x: 5.0                               # Posisi X minuman
       y: -1.3                               # Posisi Y minuman
       yaw: -90.0                          # Sudut hadap minuman
     living_room:
-      x: 2.1                            # Posisi X tamu
+      x: 2.07                            # Posisi X tamu
       y: 1.7                             # Posisi Y tamu
       yaw: 2.1                          # Sudut hadap tamu
 
