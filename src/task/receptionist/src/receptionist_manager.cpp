@@ -1966,15 +1966,22 @@ private:
 
     if (slot == "interest") {
       static const std::vector<PhoneticAlias> kInterestAliases = {
+        {"garden", "Gardening"}, {"gardens", "Gardening"},
+        {"sciencefiction", "Science Fiction"}, {"sci fi", "Science Fiction"},
+        {"scifi", "Science Fiction"},
+        {"koking", "Cooking"}, {"cook", "Cooking"},
+        {"hikin", "Hiking"}, {"hike", "Hiking"},
+        {"photograph", "Photography"}, {"fotography", "Photography"},
+        {"classicalmusic", "Classical Music"}, {"classic music", "Classical Music"},
+        {"boardgame", "Board Games"}, {"board game", "Board Games"},
+        {"boardgames", "Board Games"},
+        {"footbaall", "Football"}, {"fotball", "Football"},
         {"robotic", "Robotics"}, {"robots", "Robotics"},
         {"programing", "Programming"}, {"program", "Programming"},
-        {"fotball", "Football"}, {"badminton", "Playing Badminton"},
-        {"tenis", "Playing Tennis"}, {"basket ball", "Basketball"},
-        {"photograph", "Photography"}, {"cook", "Cooking"},
-        {"game", "Gaming"}, {"games", "Gaming"},
-        {"swim", "Swimming"}, {"movie", "Movies"},
-        {"read", "Reading"}, {"travel", "Traveling"},
-        {"paint", "Painting"}, {"draw", "Drawing"},
+        {"badminton", "Playing Badminton"}, {"tenis", "Playing Tennis"},
+        {"basket ball", "Basketball"}, {"game", "Gaming"}, {"games", "Gaming"},
+        {"swim", "Swimming"}, {"movie", "Movies"}, {"read", "Reading"},
+        {"travel", "Traveling"}, {"paint", "Painting"}, {"draw", "Drawing"},
         {"dance", "Dancing"}, {"sport", "Sports"}, {"box", "Boxing"}
       };
       for (const auto & interest : known_interests_) {
@@ -2014,6 +2021,9 @@ private:
     if (n == "coding" || n == "programming") return "programming";
     if (n == "robotics" || n == "artificial intelligence") return "robotics and AI";
     if (n == "painting" || n == "drawing") return "art";
+    if (n == "classical music" || n == "music") return "music";
+    if (n.find("board game") != std::string::npos || n == "gaming") return "games";
+    if (n == "gardening" || n == "garden") return "gardening";
     return n;
   }
 
