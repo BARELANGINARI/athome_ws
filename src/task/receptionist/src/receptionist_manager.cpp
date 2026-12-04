@@ -5,7 +5,7 @@
 //
 // Alur Strategi (< 6:00 menit, tanpa dynamic gaze & tanpa buka pintu):
 //   Guest 1 : Entrance Door (align -> scan 3 atribut konsensus -> approach ->
-//             name) -> Beverage Area (snapshot -> drink ->
+//             name) -> Beverage Area (drink ->
 //             cek ketersediaan minuman -> interest) -> Living Room
 //             (search_chair -> offer_seat -> wait_sit -> reset_yaw -> INTRODUCE_G1_TO_HOST)
 //   Guest 2 : Entrance Door -> Beverage Area -> Living Room ->
@@ -127,18 +127,6 @@ struct PersonProfile {
   std::vector<std::string> attributes;
 };
 
-struct DetectedObject {
-  std::string name;
-  int bbox_x{0};
-  int bbox_y{0};
-  int bbox_w{0};
-  int bbox_h{0};
-  double x{0.0};
-  double y{0.0};
-  double z{0.0};
-  bool has_3d{false};
-};
-
 // ==============================================================================
 // 3. MAIN ROS 2 NODE: ReceptionistTaskNode
 // ==============================================================================
@@ -206,7 +194,6 @@ public:
     bell_timeout_sec_ = declare_parameter<double>("bell_timeout_sec", 30.0);
     wait_guest_max_dist_ = declare_parameter<double>("wait_guest_max_dist", 1.8);
     wait_guest_max_angle_deg_ = declare_parameter<double>("wait_guest_max_angle_deg", 20.0);
-    use_static_drink_list_ = declare_parameter<bool>("use_static_drink_list", false);
     tts_timeout_sec_ = tts_min_timeout_sec_;
 
     auto loadSortNormList = [this](const std::string & param_name) {
@@ -257,16 +244,6 @@ public:
     person_sub_ = create_subscription<std_msgs::msg::String>(
       "/vision/person_label", rclcpp::SensorDataQoS(),
       std::bind(&ReceptionistTaskNode::onPersonLabel, this, std::placeholders::_1),
-      sub_opts);
-
-    drink_sub_ = create_subscription<std_msgs::msg::String>(
-      "/vision/drink_detections", rclcpp::SensorDataQoS(),
-      std::bind(&ReceptionistTaskNode::onDrinkDetections, this, std::placeholders::_1),
-      sub_opts);
-
-    object_sub_ = create_subscription<std_msgs::msg::String>(
-      "/vision/bag_detections", rclcpp::SensorDataQoS(),
-      std::bind(&ReceptionistTaskNode::onBagDetectionsFallback, this, std::placeholders::_1),
       sub_opts);
 
     attributes_sub_ = create_subscription<std_msgs::msg::String>(
@@ -364,7 +341,6 @@ private:
   double bell_timeout_sec_{30.0};
   double wait_guest_max_dist_{1.8};
   double wait_guest_max_angle_deg_{20.0};
-  bool use_static_drink_list_{false};
 
   // State & Profile Store
   struct CallbackScope {
@@ -406,12 +382,6 @@ private:
 
   // Vision Perception Data
   mutable std::mutex vision_mutex_;
-  std::vector<DetectedObject> latest_drinks_;
-  rclcpp::Time last_drink_msg_time_{0, 0, RCL_ROS_TIME};
-  std::vector<DetectedObject> table_drinks_snapshot_;
-  std::unordered_map<std::string, std::vector<DetectedObject>> drink_history_;
-  bool drinks_detected_on_arrival_{false};
-  bool beverage_snapshot_locked_{false};
   std::vector<std::string> latest_attributes_;
   std::unordered_map<std::string, int> attr_gender_counts_;
   std::unordered_map<std::string, int> attr_shirt_counts_;
@@ -481,8 +451,6 @@ private:
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr stt_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr doorbell_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr person_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drink_sub_;
-  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr object_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr attributes_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr seat_sub_;
 
@@ -660,11 +628,6 @@ private:
     standing_guest_seen_ = false;
     {
       std::lock_guard<std::mutex> lock(vision_mutex_);
-      drinks_detected_on_arrival_ = false;
-      table_drinks_snapshot_.clear();
-      drink_history_.clear();
-      beverage_snapshot_locked_ = false;
-      latest_drinks_.clear();
       latest_attributes_.clear();
       attr_gender_counts_.clear();
       attr_shirt_counts_.clear();
@@ -717,20 +680,12 @@ private:
 
     if (next_state == ReceptionistState::WAIT_GUEST ||
         next_state == ReceptionistState::WAIT_GUEST_SIT ||
-        next_state == ReceptionistState::ASK_DRINK ||
         next_state == ReceptionistState::OFFER_SEAT ||
         next_state == ReceptionistState::INTRODUCE_G1_TO_G2)
     {
       person_seen_ = false;
       standing_guest_seen_ = false;
       std::lock_guard<std::mutex> lock(vision_mutex_);
-      if (next_state == ReceptionistState::ASK_DRINK) {
-        table_drinks_snapshot_.clear();
-        drink_history_.clear();
-        drinks_detected_on_arrival_ = false;
-        beverage_snapshot_locked_ = false;
-        latest_drinks_.clear();
-      }
       if (next_state == ReceptionistState::OFFER_SEAT) {
         has_explicit_empty_seat_ = false;
       }
@@ -924,130 +879,11 @@ private:
   // ============================================================================
   // BEVERAGE & VISUAL ATTRIBUTE HELPERS
   // ============================================================================
-  static std::string canonicalDrinkName(const std::string & raw_name)
+  bool isDrinkInKnownList(const std::string & favorite_drink) const
   {
-    const std::string n = normalize(raw_name);
-    if (n == "coke" || n == "cola" || n == "pepsi" || n == "sprite" || n == "fanta" || n == "soda") {
-      return "soda";
-    }
-    if (n == "water" || n == "mineral water" || n == "mineral_water" ||
-        n == "botol" || n == "bottle")
-    {
-      return "water";
-    }
-    if (n == "teh hijau" || n == "tehijau" || n == "tea") {
-      return "teh hijau";
-    }
-    if (n == "green tea" || n == "greentea") {
-      return "green tea";
-    }
-    if (n == "mountain dew" || n == "mountaindew" || n == "dew") {
-      return "mountain dew";
-    }
-    if (n == "impressed" || n == "impress") {
-      return "impressed";
-    }
-    if (n == "oyoshi") {
-      return "oyoshi";
-    }
-    if (n == "cheezit" || n == "cheez it") {
-      return "cheez it";
-    }
-    return n;
-  }
-
-  void mergeDrinksIntoSnapshotLocked(const std::vector<DetectedObject> & items)
-  {
-    auto medianOf = [](std::vector<double> & vals) -> double {
-      std::sort(vals.begin(), vals.end());
-      return vals[vals.size() / 2];
-    };
-
-    for (const auto & item : items) {
-      const std::string canon = canonicalDrinkName(item.name);
-      if (canon.empty()) continue;
-      // Filter background objects outside typical table range (0.25m - 2.2m)
-      if (item.has_3d && (item.x < 0.25 || item.x > 2.20)) continue;
-
-      auto & hist = drink_history_[canon];
-      hist.push_back(item);
-      if (hist.size() > 25) {
-        hist.erase(hist.begin());
-      }
-
-      DetectedObject agg = item;
-      std::vector<double> cxs, xs, ys, zs;
-      for (const auto & s : hist) {
-        cxs.push_back(static_cast<double>(s.bbox_x) + static_cast<double>(s.bbox_w) * 0.5);
-        if (s.has_3d) {
-          xs.push_back(s.x);
-          ys.push_back(s.y);
-          zs.push_back(s.z);
-        }
-      }
-      if (!cxs.empty()) {
-        const double med_cx = medianOf(cxs);
-        agg.bbox_x = static_cast<int>(std::round(med_cx - static_cast<double>(agg.bbox_w) * 0.5));
-      }
-      if (!xs.empty()) {
-        agg.x = medianOf(xs);
-        agg.y = medianOf(ys);
-        agg.z = medianOf(zs);
-        agg.has_3d = true;
-      }
-
-      bool updated = false;
-      for (auto & existing : table_drinks_snapshot_) {
-        if (canonicalDrinkName(existing.name) == canon) {
-          existing = agg;
-          updated = true;
-          break;
-        }
-      }
-      if (!updated) {
-        table_drinks_snapshot_.push_back(agg);
-      }
-    }
-  }
-
-  size_t snapshotBeveragesOnTable()
-  {
-    std::lock_guard<std::mutex> lock(vision_mutex_);
-    beverage_snapshot_locked_ = true;
-    mergeDrinksIntoSnapshotLocked(latest_drinks_);
-    drinks_detected_on_arrival_ = !table_drinks_snapshot_.empty();
-    return table_drinks_snapshot_.size();
-  }
-
-  bool isBeverageOnTable(const std::string & favorite_drink)
-  {
-    std::lock_guard<std::mutex> lock(vision_mutex_);
-    const std::string target_raw = normalize(favorite_drink);
-    const std::string target = canonicalDrinkName(favorite_drink);
-
-    const auto & raw_list = !table_drinks_snapshot_.empty()
-      ? table_drinks_snapshot_
-      : latest_drinks_;
-
-    for (const auto & item : raw_list) {
-      const std::string d_canon = canonicalDrinkName(item.name);
-      if (d_canon.empty()) continue;
-      if (item.has_3d && (item.x < 0.25 || item.x > 2.20)) continue;
-      const std::string d_raw = normalize(item.name);
-      const bool match =
-        (!target.empty() && d_canon == target) ||
-        (!d_raw.empty() && !target_raw.empty() &&
-         (d_raw == target_raw || d_raw.find(target_raw) != std::string::npos ||
-          target_raw.find(d_raw) != std::string::npos));
-      if (match) {
-        RCLCPP_INFO(
-          get_logger(),
-          "\033[1;32m[BEVERAGE]\033[0m Match '%s' on the table",
-          item.name.c_str());
-        return true;
-      }
-    }
-    return false;
+    const std::string target = normalize(favorite_drink);
+    if (target.empty()) return false;
+    return std::find(known_drinks_.begin(), known_drinks_.end(), target) != known_drinks_.end();
   }
 
   /// Hanya menerima atribut yang lolos syarat konsensus (total >= kMinAttrSamples
@@ -1812,36 +1648,21 @@ private:
 
     if (slot == "drink") {
       auto formatDrink = [](const std::string & norm_drink) -> std::string {
-        if (norm_drink == "cheez it" || norm_drink == "cheezit") return "Cheez-It";
+        if (norm_drink == "kopi o" || norm_drink == "kopio") return "Kopi-O";
         return capitalizeWords(norm_drink);
       };
       static const std::vector<PhoneticAlias> kDrinkAliases = {
-        {"green teajasmine", "Green Tea Jasmine"}, {"green tea jasmine", "Green Tea Jasmine"},
-        {"jasmine green tea", "Green Tea Jasmine"}, {"green tee jasmine", "Green Tea Jasmine"},
-        {"greentea jasmine", "Green Tea Jasmine"},
-        {"green tee", "Green Tea"}, {"green tea", "Green Tea"}, {"greentea", "Green Tea"},
-        {"impressed berry", "Impressed Berry"}, {"impress berry", "Impressed Berry"},
-        {"impres berry", "Impressed Berry"}, {"impressed very", "Impressed Berry"},
-        {"impres", "Impressed Berry"},
-        {"coca cola", "Coca Cola"}, {"coca", "Coca Cola"}, {"coke", "Coca Cola"},
-        {"cook", "Coca Cola"}, {"koke", "Coca Cola"}, {"cock", "Coca Cola"},
-        {"mad coffe", "Mad Coffee"}, {"mad coffee", "Mad Coffee"},
-        {"med coffee", "Mad Coffee"}, {"mat coffee", "Mad Coffee"}, {"mad kopi", "Mad Coffee"},
-        {"nescafe coffe", "Nescafe Coffee"}, {"nescafe coffee", "Nescafe Coffee"},
-        {"nescafe", "Nescafe Coffee"}, {"nes cafe", "Nescafe Coffee"}, {"nescaffe", "Nescafe Coffee"},
-        {"mineral", "Mineral Water"}, {"mineral water", "Mineral Water"},
-        {"mountain do", "Mountain Dew"}, {"mountain dew", "Mountain Dew"},
-        {"minute maid", "Minute Maid"}, {"minutemaid", "Minute Maid"}, {"minute made", "Minute Maid"},
-        {"oyo", "Oyoshi"}, {"oyoshi", "Oyoshi"},
-        {"cheese it", "Cheez-It"}, {"cheezit", "Cheez-It"},
-        {"cheesit", "Cheez-It"}, {"cheese its", "Cheez-It"},
-        {"springles", "Pringles"}, {"pringle", "Pringles"}, {"bringles", "Pringles"},
-        {"ice tea", "Iced Tea"},
-        {"orange choose", "Orange Juice"}, {"apple choose", "Apple Juice"},
-        {"watter", "Water"}, {"kofi", "Coffee"}, {"copi", "Coffee"},
-        {"spread", "Sprite"}, {"fenta", "Fanta"}, {"pepsy", "Pepsi"},
-        {"crackers", "Cracker Box"},
-        {"teh", "Teh Hijau"}, {"tehijau", "Teh Hijau"}
+        {"black tee", "Black Tea"}, {"blacktea", "Black Tea"},
+        {"green tee", "Green Tea"}, {"greentea", "Green Tea"},
+        {"kopi o", "Kopi-O"}, {"kopio", "Kopi-O"}, {"kopi", "Kopi-O"},
+        {"copy o", "Kopi-O"}, {"coffee o", "Kopi-O"},
+        {"late", "Latte"}, {"latti", "Latte"}, {"lattee", "Latte"},
+        {"mixed juice", "Mix Juice"}, {"mixjuice", "Mix Juice"}, {"mix choose", "Mix Juice"},
+        {"mountain do", "Mountain Dew"}, {"mountaindew", "Mountain Dew"}, {"mountain due", "Mountain Dew"},
+        {"orange choose", "Orange Juice"}, {"orangejuice", "Orange Juice"},
+        {"watter", "Water"}, {"mineral water", "Water"},
+        {"coca", "Coca Cola"}, {"cola", "Coca Cola"}, {"coke", "Coca Cola"},
+        {"cocacola", "Coca Cola"}, {"koke", "Coca Cola"}
       };
       for (const auto & drink : known_drinks_) {
         if (containsWholePhrase(norm, drink) && !isNegated(drink)) return formatDrink(drink);
@@ -2128,86 +1949,6 @@ private:
       catch (...) { nearest_person_id_ = 0; }
     } else {
       nearest_person_id_ = 0;
-    }
-  }
-
-  static std::vector<DetectedObject> parseDetectionString(const std::string & data)
-  {
-    std::vector<DetectedObject> list;
-    std::stringstream ss(data);
-    std::string chunk;
-    while (std::getline(ss, chunk, ';')) {
-      if (chunk.empty()) continue;
-      const auto colon = chunk.find(':');
-      const auto bar = chunk.find('|');
-      if (colon == std::string::npos || bar == std::string::npos || bar <= colon) continue;
-
-      DetectedObject obj;
-      obj.name = chunk.substr(0, colon);
-
-      std::stringstream bss(chunk.substr(colon + 1, bar - colon - 1));
-      std::string val;
-      std::vector<int> rect;
-      while (std::getline(bss, val, ',')) {
-        try { rect.push_back(std::stoi(val)); } catch (...) {}
-      }
-      if (rect.size() >= 4) {
-        obj.bbox_x = rect[0];
-        obj.bbox_y = rect[1];
-        obj.bbox_w = rect[2];
-        obj.bbox_h = rect[3];
-      }
-
-      const auto second_bar = chunk.find('|', bar + 1);
-      const std::string coord_str = (second_bar != std::string::npos)
-        ? chunk.substr(bar + 1, second_bar - bar - 1)
-        : chunk.substr(bar + 1);
-      std::stringstream css(coord_str);
-      std::string c_val;
-      std::vector<double> coords;
-      while (std::getline(css, c_val, ',')) {
-        try { coords.push_back(std::stod(c_val)); } catch (...) {}
-      }
-      if (coords.size() >= 3) {
-        obj.x = coords[0];
-        obj.y = coords[1];
-        obj.z = coords[2];
-        obj.has_3d = std::isfinite(obj.x) && std::isfinite(obj.y) && std::isfinite(obj.z);
-      }
-      list.push_back(obj);
-    }
-    return list;
-  }
-
-  void onDrinkDetections(const std_msgs::msg::String::SharedPtr message)
-  {
-    if (!isVisionActive() || !message) return;
-
-    std::lock_guard<std::mutex> lock(vision_mutex_);
-    last_drink_msg_time_ = now();
-    if (message->data.empty() || message->data.find("NONE") != std::string::npos) {
-      latest_drinks_.clear();
-      return;
-    }
-    latest_drinks_ = parseDetectionString(message->data);
-    if (state_.load() == ReceptionistState::ASK_DRINK && !beverage_snapshot_locked_) {
-      mergeDrinksIntoSnapshotLocked(latest_drinks_);
-    }
-  }
-
-  void onBagDetectionsFallback(const std_msgs::msg::String::SharedPtr message)
-  {
-    if (!isVisionActive() || !message || message->data.empty()) return;
-
-    std::lock_guard<std::mutex> lock(vision_mutex_);
-    if (last_drink_msg_time_.nanoseconds() > 0 &&
-        (now() - last_drink_msg_time_).seconds() < 3.0)
-    {
-      return;
-    }
-    auto parsed = parseDetectionString(message->data);
-    if (!parsed.empty()) {
-      latest_drinks_ = std::move(parsed);
     }
   }
 
@@ -2762,17 +2503,7 @@ private:
         break;
 
       case ReceptionistState::ASK_DRINK: {
-        if ((now() - state_enter_time_).seconds() < vision_initial_settle_sec_) {
-          return;
-        }
-        // Snapshot minuman meja sebelum berputar menghadap tamu di sebelah kiri
         speakAsync("This is the beverage area. Please stand on my left.", [this]() {
-          if (!use_static_drink_list_) {
-            const size_t drink_count = snapshotBeveragesOnTable();
-            RCLCPP_INFO(get_logger(), "[BEVERAGE] Table snapshot locked: %zu drink(s)", drink_count);
-          } else {
-            RCLCPP_INFO(get_logger(), "[BEVERAGE] Using static known_drinks list (vision drink detection disabled)");
-          }
           rotateLeft([this](bool /*ok*/, const std::string & /*msg*/) {
             speakAsync(
               "What is your favorite drink? Please say: my favorite drink is, then the drink.",
@@ -2824,27 +2555,10 @@ private:
           fav_drink = current_guest_.drink;
         }
         std::string report;
-
-        if (use_static_drink_list_) {
-          const std::string norm_fav = normalize(fav_drink);
-          const bool in_list =
-            std::find(known_drinks_.begin(), known_drinks_.end(), norm_fav) != known_drinks_.end();
-          if (in_list) {
-            report = "Your " + fav_drink + " is available on the table.";
-          } else {
-            report = "Sorry, " + fav_drink + " is not available on the table.";
-          }
+        if (isDrinkInKnownList(fav_drink)) {
+          report = "Your " + fav_drink + " is on the table.";
         } else {
-          bool has_arrival_drinks = false;
-          {
-            std::lock_guard<std::mutex> v_lock(vision_mutex_);
-            has_arrival_drinks = drinks_detected_on_arrival_;
-          }
-          if (has_arrival_drinks && isBeverageOnTable(fav_drink)) {
-            report = "Your " + fav_drink + " is on the table.";
-          } else {
-            report = "Sorry, " + fav_drink + " is not available on the table.";
-          }
+          report = "Sorry, " + fav_drink + " is not available on the table.";
         }
 
         speakAsync(report, [this]() {

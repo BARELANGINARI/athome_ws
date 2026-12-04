@@ -107,7 +107,6 @@ receptionist_manager:
     nav_retry_cooldown_sec: 2.0            # Jeda ulang navigasi
     no_bell_mode: 1                        # 1 = tanpa bel (alur biasa), 0 = dengan bel (deteksi bel YAMNet ONNX)
     bell_timeout_sec: 30.0                 # Timeout tunggu bel (detik); fallback jalan biasa jika bising
-    use_static_drink_list: true            # true = pakai daftar known_drinks (tanpa deteksi kamera); false = pakai deteksi vision
     wait_guest_max_dist: 1.8               # Jarak maks deteksi tamu berdiri di WAIT_GUEST (meter)
     wait_guest_max_angle_deg: 20.0         # Sudut maks deteksi tamu kiri/kanan di WAIT_GUEST (derajat)
     # Daftar entitas Setup Days (bisa diubah tanpa compile ulang)
@@ -137,17 +136,15 @@ receptionist_manager:
       - "jeffrey"
       - "hezekiel"
     known_drinks:
-      - "green tea jasmine"
+      - "black tea"
       - "green tea"
-      - "oyoshi"
-      - "impressed berry"
-      - "impressed"
-      - "coca cola"
-      - "mad coffee"
-      - "mineral water"
-      - "nescafe coffee"
+      - "kopi-o"
+      - "latte"
+      - "mix juice"
       - "mountain dew"
-      - "minute maid"
+      - "orange juice"
+      - "water"
+      - "coca cola"
     known_interests:
       - "gardening"
       - "science fiction"
