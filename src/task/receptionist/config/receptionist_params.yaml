@@ -2,8 +2,8 @@ receptionist_node:
   ros__parameters:
     # Waypoints
     door:
-      x: 0.0                              # Posisi X pintu
-      y: 0.0                               # Posisi Y pintu
+      x: 1.0                              # Posisi X pintu
+      y: 0.1                               # Posisi Y pintu
       yaw: 180.0                           # Sudut hadap pintu
     beverage_area:
       x: 4.9                               # Posisi X minuman
@@ -46,12 +46,14 @@ receptionist_node:
     guest_door_adjust_angular_speed: 0.12  # Kecepatan koreksi sudut saat adjust pintu
     guest_door_timeout_sec: 15.0           # Timeout mundur pintu
     guest_door_align_tolerance: 0.07       # Toleransi lurus pintu
-    guest_approach_distance: 0.7           # Jarak dekati tamu
+    door_guest_max_angle_rad: 0.25         # Batas sudut pandang tamu di pintu (rad, ~14 deg; abaikan POV samping)
+    door_guest_max_dist: 2.5               # Batas jarak maks tamu di pintu (m; abaikan orang di belakang)
+    guest_approach_distance: 1.65           # Jarak dekati tamu
     guest_approach_speed: 0.50             # Kecepatan dekati tamu
     guest_approach_timeout_sec: 15.0       # Timeout dekati tamu
 
     # Face person settings
-    host_name: "David"                     # Nama host utama
+    host_name: ""                          # Nama host utama (kosong = belum ada host)
     person_label_topic: "/vision/person_label" # Topik deteksi orang
     guest_1_name_topic: "/vision/guest_1_name" # Topik nama tamu1
     guest_2_name_topic: "/vision/guest_2_name" # Topik nama tamu2
@@ -82,13 +84,13 @@ receptionist_node:
 receptionist_manager:
   ros__parameters:
     host:
-      name: "David"                        # Nama host utama
-      drink: "Cola"                        # Minuman favorit host
-      interest: "Photography"              # Minat hobi host
-      gender: "male"                       # Gender profil host
-      shirt_color: "black"                 # Warna baju host
+      name: ""                             # Nama host utama (kosong = belum ada host)
+      drink: ""                            # Minuman favorit host
+      interest: ""                         # Minat hobi host
+      gender: ""                           # Gender profil host
+      shirt_color: ""                      # Warna baju host
       pants_color: ""                      # Warna celana host (opsional)
-      hair_color: "black"                  # Warna rambut host
+      hair_color: ""                       # Warna rambut host
       has_hat: false                       # Apakah host memakai topi
       has_glasses: false                   # Apakah host memakai kacamata
     camera_width: 1280                     # Lebar piksel kamera
@@ -105,6 +107,9 @@ receptionist_manager:
     nav_retry_cooldown_sec: 2.0            # Jeda ulang navigasi
     no_bell_mode: 1                        # 1 = tanpa bel (alur biasa), 0 = dengan bel (deteksi bel YAMNet ONNX)
     bell_timeout_sec: 30.0                 # Timeout tunggu bel (detik); fallback jalan biasa jika bising
+    use_static_drink_list: true            # true = pakai daftar known_drinks (tanpa deteksi kamera); false = pakai deteksi vision
+    wait_guest_max_dist: 1.8               # Jarak maks deteksi tamu berdiri di WAIT_GUEST (meter)
+    wait_guest_max_angle_deg: 20.0         # Sudut maks deteksi tamu kiri/kanan di WAIT_GUEST (derajat)
     # Daftar entitas Setup Days (bisa diubah tanpa compile ulang)
     known_names:
       - "adel"
@@ -132,18 +137,17 @@ receptionist_manager:
       - "jeffrey"
       - "hezekiel"
     known_drinks:
-      - "teh hijau"
-      - "teh_hijau"
-      - "tea"
+      - "green tea jasmine"
       - "green tea"
-      - "greentea"
-      - "impressed"
-      - "mineral water"
-      - "mineral_water"
-      - "water"
       - "oyoshi"
+      - "impressed berry"
+      - "impressed"
+      - "coca cola"
+      - "mad coffee"
+      - "mineral water"
+      - "nescafe coffee"
       - "mountain dew"
-      - "mountain_dew"
+      - "minute maid"
     known_interests:
       - "gardening"
       - "science fiction"
@@ -189,10 +193,10 @@ vision:
     enable_chair: true                     # Aktifkan deteksi kursi
     chair_model: ""                        # Path model kursi
     chair_max_dist: 3.0                    # Jarak maks kursi (meter)
-    enable_drinks: true                    # Aktifkan deteksi minuman
-    botol_model: "models/receptionist/water.onnx" # Model botol air
-    soda_model: "models/receptionist/soda.onnx" # Model kaleng soda
-    milk_model: "models/receptionist/milk.onnx" # Model kotak susu
+    enable_drinks: false                   # Nonaktifkan deteksi minuman (pakai known_drinks list)
+    botol_model: ""                        # Tidak dipakai di receptionist
+    soda_model: ""                         # Tidak dipakai di receptionist
+    milk_model: ""                         # Tidak dipakai di receptionist
     teh_hijau_model: "models/receptionist/teh_hijau.onnx" # Model teh hijau
     greentea_model: "models/receptionist/greentea.onnx" # Model green tea
     impressed_model: "models/receptionist/impressed.onnx" # Model impressed
@@ -201,7 +205,7 @@ vision:
     mountain_dew_model: "models/receptionist/mountain_dew.onnx" # Model mountain dew
     drink_min_area: 180.0                  # Luas min minuman
     drink_conf: 0.48                       # Ambang skor minuman
-    water_conf: 0.25                       # Ambang skor air
+    water_conf: 0.45                       # Ambang skor mineral water (diseimbangkan agar tidak menyerobot label lain)
     drink_max_dist: 2.5                    # Jarak maks minuman
     enable_bag: false                      # Nonaktifkan deteksi tas
     enable_yolo: true                      # Aktifkan detektor YOLO
@@ -224,13 +228,13 @@ vision:
     hat_conf: 0.60                     # Confidence threshold deteksi topi (hindari false positive rambut)
     debug_window: true                     # Tampilkan jendela preview
     mirror: false                          # Cermin tampilan preview
-    host_name: "David"                     # Nama host utama
-    host_photo: "models/receptionist/host.jpg" # Foto wajah host
+    host_name: ""                          # Nama host utama (kosong = belum ada host)
+    host_photo: ""                         # Foto wajah host (kosong = belum ada host)
     host_shirt_color: ""                   # Warna baju host
     host_pants_color: ""                   # Warna celana host
     host_gender: ""                        # Gender profil host
     host_hair_color: ""                    # Warna rambut host
     host_hat: false                        # Apakah host memakai topi
     host_glasses: false                    # Apakah host memakai kacamata
-    host_auto_clothing: true               # Deteksi baju/celana dari foto host (jika ada)
+    host_auto_clothing: false              # Deteksi baju/celana dari foto host (jika ada)
 

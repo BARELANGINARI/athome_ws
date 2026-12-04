@@ -20,12 +20,12 @@ help_me_carry_node:
 
     # 2. FOLLOWING DISTANCES & TIMEOUTS
     strict_id_lock: true                      # Kunci ID target
-    follow_stop_distance: 0.70                # Jarak berhenti ikut
-    follow_start_distance: 1.00               # Jarak mulai ikut
+    follow_stop_distance: 0.9                 # Jarak berhenti ikut
+    follow_start_distance: 1.0                # Jarak mulai ikut
     operator_approach_distance: 0.70          # Threshold jarak dekati operator di awal
     operator_approach_speed: 0.25             # Kecepatan maju dekati operator
     operator_approach_timeout: 15.0           # Timeout dekati operator
-    bag_stop_distance: 0.45                   # Jarak berhenti tas
+    bag_stop_distance: 0.39                   # Jarak berhenti tas
     bag_frame_width: 672.0                    # Lebar frame tas
     bag_frame_height: 376.0                   # Tinggi frame tas
     bag_crosshair_x_offset_px: 0.0            # Offset X target
@@ -42,12 +42,13 @@ help_me_carry_node:
     max_vx: 0.35                              # Kecepatan maju maksimal (profil pintu 0.77 m)
     max_vy: 0.15                              # Kecepatan geser maksimal (lorong sempit)
     max_wz: 0.60                              # Kecepatan putar maksimal
+    min_wz_stop: 0.14                         # Kecepatan putar minimal saat diam agar hadap tetap mengikuti operator
     occlusion_max_vx: 0.20                    # Kecepatan saat oklusi
     kp_dist: 0.55                             # Gain jarak maju
     kp_yaw: 0.85                              # Gain sudut hadap
     kd_yaw: 0.15                              # Gain redaman sudut
     deadband_moving: 0.04                     # Deadband saat bergerak
-    deadband_stop: 0.12                       # Deadband saat diam
+    deadband_stop: 0.05                       # Deadband saat diam (tetap responsif mengikuti arah hadap)
 
     # 4. LOW-PASS FILTERING & SMOOTHING
     alpha_v: 0.28                             # Filter kecepatan linear (lebih responsif saat mengerem)
@@ -75,7 +76,7 @@ help_me_carry_node:
     kf_measurement_noise: 0.15                # Noise ukur Kalman
 
     # 7. STEP BACK (MUNDUR) PARAMETERS
-    step_back_person_distance: 1.6            # Jarak mundur orang
+    step_back_person_distance: 1.55            # Jarak mundur orang
     step_back_speed: 0.25                     # Kecepatan gerak mundur
     step_back_timeout: 30.0                   # Timeout gerak mundur
     step_back_target_bags: 2                  # Target jumlah tas
@@ -86,7 +87,7 @@ help_me_carry_node:
     homing_queue_search_enabled: true         # Aktifkan sapuan antrian
     homing_queue_search_angle_deg: 45.0       # Sudut sapuan pencarian antrian (derajat, kiri & kanan)
     homing_queue_search_speed: 0.32           # Kecepatan rotasi sapuan antrian (rad/s)
-    homing_queue_start_delay: 3.0             # Jeda awal pulang
+    homing_queue_start_delay: 2.0             # Jeda awal pulang
     homing_queue_distance: 1.0               # Jarak henti & koordinat slot antrian
     homing_queue_resume_distance: 1.8        # Jarak lanjut pulang
     homing_queue_corridor: 1.20               # Lebar koridor antrian
@@ -137,5 +138,6 @@ help_me_carry_orchestrator:
 # =============================================================
 vision:
   ros__parameters:
-    bag_conf: 0.17                            # Confidence threshold deteksi tas
+    bag_conf: 0.21                            # Confidence threshold deteksi paper bag (stabil untuk 2 tas)
+    bag_max_dist: 2.5                         # Jarak maks deteksi tas (m)
     person_max_dist: 3.0                      # Jarak maks deteksi orang (m)

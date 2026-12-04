@@ -121,6 +121,8 @@ public:
     declare_parameter<double>("guest_approach_speed", 0.16);
     declare_parameter<double>("guest_approach_timeout_sec", 15.0);
     declare_parameter<double>("guest_door_align_tolerance", 0.07);
+    declare_parameter<double>("door_guest_max_angle_rad", 0.25);
+    declare_parameter<double>("door_guest_max_dist", 2.5);
     declare_parameter<double>("face_person_angular_speed", 0.30);
     declare_parameter<double>("face_person_timeout_sec", 25.0);
     declare_parameter<double>("face_person_p_gain", 1.2);
@@ -184,6 +186,8 @@ public:
     guest_approach_speed_ = get_parameter("guest_approach_speed").as_double();
     guest_approach_timeout_sec_ = get_parameter("guest_approach_timeout_sec").as_double();
     guest_door_align_tolerance_ = get_parameter("guest_door_align_tolerance").as_double();
+    door_guest_max_angle_rad_ = get_parameter("door_guest_max_angle_rad").as_double();
+    door_guest_max_dist_ = get_parameter("door_guest_max_dist").as_double();
     face_person_angular_speed_ = get_parameter("face_person_angular_speed").as_double();
     face_person_timeout_sec_ = get_parameter("face_person_timeout_sec").as_double();
     face_person_p_gain_ = get_parameter("face_person_p_gain").as_double();
@@ -1052,7 +1056,10 @@ public:
         if (!host_name_lower.empty() && label_lower.find(host_name_lower) != std::string::npos) {
           continue;
         }
-        if (std::abs(angle) > 0.50) {
+        if (std::abs(angle) > door_guest_max_angle_rad_) {
+          continue;
+        }
+        if (dist > door_guest_max_dist_) {
           continue;
         }
         // Syarat wajib full-body untuk "door_guest" dinonaktifkan agar tamu yang sebagian
@@ -1060,7 +1067,7 @@ public:
         (void)is_fullbody_standing;
         is_match = true;
         // Prioritaskan tamu yang paling lurus di depan kamera, lalu jarak terdekat
-        priority = 100.0 - (std::abs(angle) * 25.0) - (dist * 5.0);
+        priority = 100.0 - (std::abs(angle) * 40.0) - (dist * 10.0);
       } else if (target_role == "host" || target_role == "guest") {
         // GATING POSTUR & JARAK: Tamu yang sedang dipandu berdiri dekat robot (< 1.4m)
         // BUKAN Host di ruang tamu!
@@ -2021,7 +2028,10 @@ public:
       }
 
       PersonTarget t = get_door_guest_target();
-      if (t.valid) {
+      const bool is_dist_jump = t.valid && current_target.valid &&
+        std::abs(t.dist - current_target.dist) > 0.60 &&
+        (now() - last_valid_time).seconds() < 0.5;
+      if (t.valid && !is_dist_jump) {
         current_target = t;
         last_valid_time = now();
         if (move_dir == 0) {
@@ -2795,6 +2805,8 @@ private:
   double guest_approach_speed_{0.16};
   double guest_approach_timeout_sec_{15.0};
   double guest_door_align_tolerance_{0.07};
+  double door_guest_max_angle_rad_{0.25};
+  double door_guest_max_dist_{2.5};
   double face_person_angular_speed_{0.30};
   double face_person_timeout_sec_{25.0};
   double face_person_p_gain_{1.2};

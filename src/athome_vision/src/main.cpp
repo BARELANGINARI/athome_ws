@@ -756,8 +756,21 @@ public:
     if (!model_.ready() || bgr.empty()) return;
 
     const std::unordered_set<std::string> wanted(want_labels.begin(), want_labels.end());
+    const float scale = std::min(
+      static_cast<float>(input_size_) / static_cast<float>(bgr.cols),
+      static_cast<float>(input_size_) / static_cast<float>(bgr.rows));
+    const int new_w = std::max(1, static_cast<int>(std::round(bgr.cols * scale)));
+    const int new_h = std::max(1, static_cast<int>(std::round(bgr.rows * scale)));
+    const int pad_x = (input_size_ - new_w) / 2;
+    const int pad_y = (input_size_ - new_h) / 2;
+
+    cv::Mat resized;
+    cv::resize(bgr, resized, cv::Size(new_w, new_h));
+    cv::Mat canvas(input_size_, input_size_, CV_8UC3, cv::Scalar(114, 114, 114));
+    resized.copyTo(canvas(cv::Rect(pad_x, pad_y, new_w, new_h)));
+
     cv::Mat blob = cv::dnn::blobFromImage(
-      bgr, 1.0 / 255.0, cv::Size(input_size_, input_size_), cv::Scalar(), true, false);
+      canvas, 1.0 / 255.0, cv::Size(input_size_, input_size_), cv::Scalar(), true, false);
 
     std::array<int64_t, 4> shape{1, 3, input_size_, input_size_};
     std::vector<Ort::Value> outputs = model_.run(blob, shape);
@@ -772,8 +785,6 @@ public:
 
     cv::Mat det(channels, count, CV_32F, const_cast<float *>(data));
     cv::Mat transposed = det.t();
-    const float x_factor = static_cast<float>(bgr.cols) / static_cast<float>(input_size_);
-    const float y_factor = static_cast<float>(bgr.rows) / static_cast<float>(input_size_);
 
     static const std::vector<std::string> coco80 = {
       "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
@@ -852,11 +863,14 @@ public:
       }
       if (class_id < 0 || score < conf_ || !isWanted(class_id)) continue;
 
-      const float cx = row[0], cy = row[1], w = row[2], h = row[3];
-      const int left = std::max(0, std::min(static_cast<int>((cx - 0.5f * w) * x_factor), bgr.cols - 1));
-      const int top = std::max(0, std::min(static_cast<int>((cy - 0.5f * h) * y_factor), bgr.rows - 1));
-      const int width = std::max(1, std::min(static_cast<int>(w * x_factor), bgr.cols - left));
-      const int height = std::max(1, std::min(static_cast<int>(h * y_factor), bgr.rows - top));
+      const float cx = (row[0] - static_cast<float>(pad_x)) / scale;
+      const float cy = (row[1] - static_cast<float>(pad_y)) / scale;
+      const float w = row[2] / scale;
+      const float h = row[3] / scale;
+      const int left = std::max(0, std::min(static_cast<int>(cx - 0.5f * w), bgr.cols - 1));
+      const int top = std::max(0, std::min(static_cast<int>(cy - 0.5f * h), bgr.rows - 1));
+      const int width = std::max(1, std::min(static_cast<int>(w), bgr.cols - left));
+      const int height = std::max(1, std::min(static_cast<int>(h), bgr.rows - top));
       if (width <= 4 || height <= 4) continue;
 
       boxes.emplace_back(left, top, width, height);
@@ -2862,6 +2876,7 @@ ZedNode::ZedNode()
   declare_parameter("chair_max_dist", 3.0);
   declare_parameter("chair_labels", std::vector<std::string>{"chair", "couch", "sofa", "bench"});
   declare_parameter("enable_bag", true);
+  declare_parameter("enable_bag_coco_ensemble", false);
   declare_parameter("gender_model", std::string("models/genderage.onnx"));
   declare_parameter("color_model", std::string("models/color_model.onnx"));
   declare_parameter("color_labels", std::string("models/color_names.txt"));
@@ -3320,8 +3335,8 @@ void ZedNode::loadModels()
       }
     }
 
-    // Muat model pelengkap ansambel tas hanya jika deteksi tas diaktifkan (misal Help Me Carry)
-    if (enable_bag_) {
+    // Muat model pelengkap ansambel tas hanya jika diaktifkan (default: false agar fokus paper_bag.onnx)
+    if (enable_bag_ && get_parameter("enable_bag_coco_ensemble").as_bool()) {
       std::string secondary_model;
       std::string secondary_classes;
       if (model_path.find("paper_bag") != std::string::npos) {
@@ -3342,21 +3357,10 @@ void ZedNode::loadModels()
   }
 
   if (enable_drinks_) {
-    // Soda dimuat untuk Receptionist, Restaurant, maupun All
-    loadYolo(soda_yolo_, get_parameter("soda_model").as_string(),
-      {"models/soda.onnx"}, "soda", drink_conf, nms, size);
+    const float water_conf = static_cast<float>(get_parameter("water_conf").as_double());
 
-    // Milk dimuat untuk Receptionist, Restaurant, maupun All
-    loadYolo(milk_yolo_, get_parameter("milk_model").as_string(),
-      {"models/milk.onnx"}, "milk", drink_conf, nms, size);
-
-    // Water dimuat untuk Receptionist maupun All (threshold lebih sensitif untuk plastik bening)
+    // Receptionist: hanya muat 6 model minuman baru (teh_hijau, greentea, impressed, mineral_water, oyoshi, mountain_dew)
     if (is_receptionist_ || (!is_help_me_carry_ && !is_restaurant_)) {
-      const float water_conf = static_cast<float>(get_parameter("water_conf").as_double());
-      loadYolo(botol_yolo_, get_parameter("botol_model").as_string(),
-        {"models/water.onnx", "models/botol.onnx"}, "water", water_conf, nms, size);
-
-      // Model minuman baru untuk Receptionist
       loadYolo(teh_hijau_yolo_, get_parameter("teh_hijau_model").as_string(),
         {"models/teh_hijau.onnx"}, "teh_hijau", drink_conf, nms, size);
       loadYolo(greentea_yolo_, get_parameter("greentea_model").as_string(),
@@ -3371,8 +3375,12 @@ void ZedNode::loadModels()
         {"models/mountain_dew.onnx"}, "mountain_dew", drink_conf, nms, size);
     }
 
-    // Pringles, Cracker & Sugar hanya dimuat jika mode Restaurant atau All
+    // Soda, Milk, Pringles, Cracker & Sugar hanya dimuat jika mode Restaurant atau All
     if (is_restaurant_ || (!is_help_me_carry_ && !is_receptionist_)) {
+      loadYolo(soda_yolo_, get_parameter("soda_model").as_string(),
+        {"models/soda.onnx"}, "soda", drink_conf, nms, size);
+      loadYolo(milk_yolo_, get_parameter("milk_model").as_string(),
+        {"models/milk.onnx"}, "milk", drink_conf, nms, size);
       loadYolo(pringles_yolo_, get_parameter("pringles_model").as_string(),
         {"models/pringles.onnx", "models/pringles_ chips _can.onnx"}, "pringles",
         drink_conf, nms, size);
@@ -3381,6 +3389,12 @@ void ZedNode::loadModels()
       loadYolo(sugarbox_yolo_, get_parameter("sugarbox_model").as_string(),
         {"models/sugarbox.onnx", "models/sugar_box.onnx", "models/sugar.onnx"}, "sugar",
         drink_conf, nms, size);
+    }
+
+    // Botol/water legacy hanya dimuat pada mode All
+    if (!is_receptionist_ && !is_help_me_carry_ && !is_restaurant_) {
+      loadYolo(botol_yolo_, get_parameter("botol_model").as_string(),
+        {"models/water.onnx", "models/botol.onnx"}, "water", water_conf, nms, size);
     }
   }
 
@@ -3765,6 +3779,26 @@ void ZedNode::processBags(const cv::Mat & bgr, const sl::Mat & cloud)
     const float aspect = static_cast<float>(det.rect.width) / static_cast<float>(std::max(1, det.rect.height));
     if (aspect > 3.5f || aspect < 0.25f) continue;
 
+    // Filter noise baju/jaket pada badan orang: tolak deteksi yang mayoritas berada di dalam torso atas person
+    bool inside_person_torso = false;
+    for (const auto & p : preview_persons_) {
+      const cv::Rect torso_rect(
+        p.bbox.x,
+        p.bbox.y,
+        p.bbox.width,
+        static_cast<int>(p.bbox.height * 0.55));
+      const cv::Rect inter = det.rect & torso_rect;
+      if (inter.area() > 0) {
+        const double overlap_ratio = static_cast<double>(inter.area()) /
+          static_cast<double>(std::max(1, det.rect.area()));
+        if (overlap_ratio >= 0.65) {
+          inside_person_torso = true;
+          break;
+        }
+      }
+    }
+    if (inside_person_torso) continue;
+
     sl::float4 point{NAN, NAN, NAN, NAN};
     cv::Rect core_rect(
       det.rect.x + static_cast<int>(det.rect.width * 0.25f),
@@ -3795,7 +3829,7 @@ void ZedNode::processBags(const cv::Mat & bgr, const sl::Mat & cloud)
 
     const double dist = (ok && std::isfinite(x) && std::isfinite(y)) ? std::hypot(x, y) : 1e9;
     if (ok && dist > bag_max_dist_) continue;
-    if (!ok && (det.rect.area() < 3000 || det.rect.height < 45)) continue;
+    if (!ok && (det.rect.area() < 1500 || det.rect.height < 30)) continue;
     candidates.push_back({det, ok, x, y, z, dist});
   }
 
@@ -6390,18 +6424,16 @@ void ZedNode::printSummaryLog()
       lines.push_back("  Operator: 0.00, 0.00 (0.00m)");
     }
 
-    // 2. Bag
-    const PrevBag* found_bag = nullptr;
+    // 2. Bag (tampilkan hingga 2 tas terdeteksi)
+    int bag_log_idx = 0;
     for (const auto & b : preview_bags_) {
       if (b.has_pos) {
-        found_bag = &b;
-        break;
+        bag_log_idx++;
+        lines.push_back(cv::format("  Bag %d: %.2f, %.2f (%.2fm)",
+          bag_log_idx, b.x_m, b.y_m, b.range_m));
       }
     }
-    if (found_bag) {
-      lines.push_back(cv::format("  Bag: %.2f, %.2f (%.2fm)",
-        found_bag->x_m, found_bag->y_m, found_bag->range_m));
-    } else {
+    if (bag_log_idx == 0) {
       lines.push_back("  Bag: 0.00, 0.00 (0.00m)");
     }
 

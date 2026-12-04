@@ -61,5 +61,5 @@ vision:
     person_max_dist: 2.5
     person_seated_max_dist: 3.0
     chair_max_dist: 3.0
-    bag_max_dist: 2.0
+    bag_max_dist: 2.8
     drink_max_dist: 2.5

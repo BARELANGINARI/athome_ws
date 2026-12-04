@@ -102,7 +102,7 @@ controller_server:
       # DWB Local Planner Parameters (3-wheel omni)
       debug_trajectory_details: False    # Disable heavy debug logging to prevent loop rate dropping from 20Hz to 3Hz
       min_vel_x: 0.0                     # KUNCI MUTLAK: 0.0 m/s (DILARANG MUNDUR! Robot hanya boleh maju ke depan menghadap path)
-      max_vel_x: 0.48                    # Max forward velocity diturunkan ke 0.48 m/s agar manuver mengikuti path tetap stabil
+      max_vel_x: 0.55                    # Max forward velocity diturunkan ke 0.48 m/s agar manuver mengikuti path tetap stabil
       min_vel_y: -0.12                   # Min lateral strafe velocity (-0.12 m/s) cukup lincah untuk sidestep rintangan tanpa membuat robot jalan kepiting
       max_vel_y: 0.12                    # Max lateral strafe velocity (+0.12 m/s)
       min_speed_xy: 0.08                 # Min translational speed (m/s, mencegah micro-speed di bawah deadband motor)
@@ -304,7 +304,7 @@ velocity_smoother:
     smoothing_frequency: 20.0            # Output smoothing frequency (Hz)
     scale_velocities: True               # Scale velocities when limits hit
     feedback: "OPEN_LOOP"                # Open-loop velocity estimation
-    max_velocity: [0.48, 0.20, 2.4]      # Max velocity limits [vx, vy, vtheta] (selaras dengan controller_server & RotationShim)
+    max_velocity: [0.55, 0.20, 2.4]      # Max velocity limits [vx, vy, vtheta] (selaras dengan controller_server & RotationShim)
     min_velocity: [-0.08, -0.20, -2.4]   # Min velocity limits [vx, vy, vtheta]
     max_accel: [1.2, 1.0, 3.0]           # Max acceleration limits [ax, ay, atheta] (halus & selaras dengan controller_server)
     max_decel: [-1.8, -1.0, -3.0]        # Max deceleration limits [dx, dy, dtheta] (halus & selaras dengan controller_server)

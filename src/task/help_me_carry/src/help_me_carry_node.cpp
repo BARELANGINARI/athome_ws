@@ -10,6 +10,8 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
@@ -277,6 +279,7 @@ public:
     max_vx_ = declare_parameter<double>("max_vx", 0.32);
     max_vy_ = declare_parameter<double>("max_vy", 0.22);
     max_wz_ = declare_parameter<double>("max_wz", 0.40);
+    min_wz_stop_ = declare_parameter<double>("min_wz_stop", 0.14);
     occlusion_max_vx_ = declare_parameter<double>("occlusion_max_vx", 0.22);
     kp_dist_ = declare_parameter<double>("kp_dist", 0.45);
     kp_yaw_ = declare_parameter<double>("kp_yaw", 0.75);
@@ -825,10 +828,15 @@ private:
           const double dist_to_kf = kf_.distance_to(locked_it->rel_x, locked_it->rel_y);
           const double gate_radius = kf_.get_gate_radius(0.55, 1.1);
           const double time_since_seen_step1 = now().seconds() - last_seen_sec_;
+          // A real cut-in is a person that suddenly appears much closer to the
+          // robot than the tracked operator. The mere presence of a bystander
+          // (candidates.size() >= 2) must NOT reject the locked operator,
+          // otherwise the target is dropped and the robot stops mid-follow.
+          const double forward_jump = kf_.x() - locked_it->rel_x;
           const bool sudden_cut_in =
             (time_since_seen_step1 < 0.5) &&
-            (locked_it->rel_x < kf_.x() - 0.30 ||
-             (candidates.size() >= 2 && dist_to_kf > 0.40));
+            (forward_jump > 0.45) &&
+            (dist_to_kf > 0.45);
           if (dist_to_kf <= gate_radius && !sudden_cut_in) {
             target_it = locked_it;
           } else {
@@ -840,35 +848,54 @@ private:
         }
 
         // 2. If locked ID not found (occluded or changed by ZED):
-        // With strict_id_lock_, only re-lock to the verified operator
+        // Re-acquire the SAME physical operator. Prefer the verified operator
+        // label, but also accept a spatially consistent candidate within a
+        // tight Kalman gate. This keeps the lock on the followed person even
+        // when the vision operator label is momentarily dropped or the ZED
+        // body ID changes, instead of stopping or jumping to a bystander.
         if (target_it == candidates.end()) {
-          double min_kf_dist = 999.0;
-          auto best_cand = candidates.end();
-          for (auto it = candidates.begin(); it != candidates.end(); ++it) {
-            if (strict_id_lock_ && !it->is_operator) {
-              continue;
+          auto find_best_candidate = [&](bool only_operator, double gate) {
+            auto best = candidates.end();
+            double best_dist = 999.0;
+            for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+              if (only_operator && !it->is_operator) {
+                continue;
+              }
+              const double d = kf_.distance_to(it->rel_x, it->rel_y);
+              if (d <= gate && d < best_dist) {
+                best_dist = d;
+                best = it;
+              }
             }
-            const double d = kf_.distance_to(it->rel_x, it->rel_y);
-            if (d < min_kf_dist) {
-              min_kf_dist = d;
-              best_cand = it;
-            }
+            return std::make_pair(best, best_dist);
+          };
+
+          const double operator_gate = kf_.get_gate_radius(0.55, 1.1);
+          const double generic_gate =
+            strict_id_lock_ ? 0.40 : kf_.get_gate_radius(0.85, 2.0);
+
+          auto [best_cand, min_kf_dist] =
+            find_best_candidate(true, operator_gate);
+          if (best_cand == candidates.end()) {
+            std::tie(best_cand, min_kf_dist) =
+              find_best_candidate(false, generic_gate);
           }
 
-          // Check if nearest eligible candidate is within tight Kalman gate radius
-          const double re_gate_radius = strict_id_lock_
-            ? (best_cand != candidates.end() && best_cand->is_operator ? kf_.get_gate_radius(0.55, 1.1) : 0.45)
-            : kf_.get_gate_radius(0.85, 2.0);
           const double time_since_seen_step2 = now().seconds() - last_seen_sec_;
-          const bool cut_in_cand = (best_cand != candidates.end()) &&
+          const double forward_jump =
+            (best_cand != candidates.end()) ? (kf_.x() - best_cand->rel_x) : 0.0;
+          const bool cut_in_cand =
+            (best_cand != candidates.end()) &&
             (time_since_seen_step2 < 0.5) &&
-            (best_cand->rel_x < kf_.x() - 0.30 ||
-             (candidates.size() >= 2 && min_kf_dist > 0.40));
-          if (best_cand != candidates.end() && min_kf_dist <= re_gate_radius && !cut_in_cand) {
+            (forward_jump > 0.45) &&
+            (min_kf_dist > 0.45);
+          if (best_cand != candidates.end() && !cut_in_cand) {
             RCLCPP_INFO(
               get_logger(),
-              "\033[93m[FOLLOW] Re-lock target via Kalman Gate: old ID %d -> new ID %d (KF dist=%.2f m <= gate=%.2f m)\033[0m",
-              locked_person_id_, best_cand->id, min_kf_dist, re_gate_radius);
+              "\033[93m[FOLLOW] Re-lock target via Kalman Gate: old ID %d -> new ID %d "
+              "(KF dist=%.2f m, operator=%d)\033[0m",
+              locked_person_id_, best_cand->id, min_kf_dist,
+              best_cand->is_operator ? 1 : 0);
             target_it = best_cand;
             locked_person_id_ = target_it->id;
           }
@@ -931,17 +958,37 @@ private:
         }
 
         if (target_it == candidates.end()) {
-          // Only fall back to non-operator closest person if strict_id_lock_ is disabled
-          // or we have never locked onto an operator yet in this follow session.
+          // Only fall back to a non-operator person if strict_id_lock_ is
+          // disabled or we have never locked onto an operator yet in this
+          // follow session. Prefer the person standing most centered in front
+          // (the one who asked the robot to follow) instead of the closest
+          // bystander, so the robot does not focus on the wrong person.
           const bool allow_generic_fallback =
             !strict_id_lock_ || (!has_locked_once_ && locked_person_id_ < 0);
           if (allow_generic_fallback) {
-            auto closest_it = std::min_element(candidates.begin(), candidates.end(), [](const Candidate & a, const Candidate & b) {
-              return a.dist < b.dist;
-            });
-            if (closest_it != candidates.end() && closest_it->dist <= 2.5) {
-              target_it = closest_it;
+            auto best_front = candidates.end();
+            double best_score = 999.0;
+            for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+              if (it->dist > 2.5 || std::abs(it->bearing) > 0.80) {
+                continue;
+              }
+              const double score = std::abs(it->bearing) + 0.15 * it->dist;
+              if (score < best_score) {
+                best_score = score;
+                best_front = it;
+              }
             }
+            if (best_front == candidates.end()) {
+              auto closest_it = std::min_element(
+                candidates.begin(), candidates.end(),
+                [](const Candidate & a, const Candidate & b) {
+                  return a.dist < b.dist;
+                });
+              if (closest_it != candidates.end() && closest_it->dist <= 2.5) {
+                best_front = closest_it;
+              }
+            }
+            target_it = best_front;
           }
         }
 
@@ -1304,7 +1351,7 @@ private:
         status_msg.data = "COASTING";
         follow_status_pub_->publish(status_msg);
 
-        if (elapsed > 2.0) {
+        if (elapsed > max_lost_time_) {
           is_moving_ = false;
         }
         return;
@@ -1416,7 +1463,16 @@ private:
     }
 
     // PD Controller for yaw:
-    target_wz = std::clamp(kp_yaw_ * eff_bearing + kd_yaw_ * d_bearing, -max_wz_, max_wz_);
+    if (!is_moving_ && std::abs(direct_bearing) <= deadband) {
+      target_wz = 0.0;
+    } else {
+      target_wz = std::clamp(kp_yaw_ * eff_bearing + kd_yaw_ * d_bearing, -max_wz_, max_wz_);
+      if (!is_moving_ && std::abs(eff_bearing) > 0.0 && min_wz_stop_ > 0.0) {
+        if (std::abs(target_wz) < min_wz_stop_) {
+          target_wz = std::copysign(min_wz_stop_, eff_bearing);
+        }
+      }
+    }
 
     // ---------------------------------------------------------------------
     // B. LINEAR TRANSLATION CONTROL: SIMULTANEOUS FORWARD AND ROTATION
@@ -1655,7 +1711,7 @@ private:
     } else {
       target_vx = 0.0;
       target_vy = 0.0;
-      status_str = (std::abs(target_wz) > 0.03) ? "ALIGNING HEADING (STATIONARY)" : "STOPPED (Distance < 0.5m)";
+      status_str = (std::abs(target_wz) > 0.03) ? "ALIGNING HEADING (STATIONARY)" : "STOPPED (Distance < stop_distance)";
     }
 
     // ---------------------------------------------------------------------
@@ -2405,28 +2461,17 @@ private:
       handle_stop_follow(dummy);
     }
 
-    // 2. Clear deteksi tas lama sebelum mulai mundur
-    {
-      std::lock_guard<std::mutex> lock(bag_mutex_);
-      latest_bags_.clear();
-    }
-
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     const auto t_start = now();
-    bool two_bags_detected = false;
-    rclcpp::Time two_bags_detected_time{0, 0, RCL_ROS_TIME};
-    bool two_bags_completed = false;
     bool person_dist_reached = false;
     bool obstacle_detected = false;
     double last_person_dist = 0.0;
-    double last_bag_dist = 0.0;
-    int detected_bag_count = 0;
 
     RCLCPP_INFO(
       get_logger(),
-      "[Step Back] Robot mulai bergerak mundur (speed: -%.2f m/s, target operator dist: %.2f m, target bags: %d, keep: %.1fs, timeout: %.1f s)",
-      std::abs(step_back_speed_), step_back_person_distance_, step_back_target_bags_, step_back_bag_keep_sec_, step_back_timeout_);
+      "[Step Back] Robot mulai bergerak mundur (speed: -%.2f m/s, target operator dist: %.2f m, timeout: %.1f s)",
+      std::abs(step_back_speed_), step_back_person_distance_, step_back_timeout_);
 
     while (rclcpp::ok()) {
       const double elapsed = (now() - t_start).seconds();
@@ -2435,44 +2480,8 @@ private:
         break;
       }
 
-      // Check 1: Deteksi 2 Tas dari Vision YOLO (/vision/bag_detections)
-      if (!two_bags_detected) {
-        std::lock_guard<std::mutex> lock(bag_mutex_);
-        if ((now() - latest_bag_time_).seconds() < 1.0) {
-          int count = 0;
-          double sum_dist = 0.0;
-          for (const auto & b : latest_bags_) {
-            if (b.x > 0.05) {
-              count++;
-              sum_dist += std::hypot(b.x, b.y);
-            }
-          }
-          if (count >= step_back_target_bags_) {
-            two_bags_detected = true;
-            two_bags_detected_time = now();
-            detected_bag_count = count;
-            last_bag_dist = sum_dist / count;
-            RCLCPP_INFO(
-              get_logger(),
-              "\033[1;32m[Step Back]\033[0m %d tas terdeteksi (rata-rata jarak %.2f m)! Mempertahankan perintah mundur selama %.1f detik...",
-              count, last_bag_dist, step_back_bag_keep_sec_);
-          }
-        }
-      }
-
-      // Jika 2 tas sudah terdeteksi, pertahankan mundur selama step_back_bag_keep_sec_ (1 detik)
-      if (two_bags_detected) {
-        const double keep_elapsed = (now() - two_bags_detected_time).seconds();
-        if (keep_elapsed >= step_back_bag_keep_sec_) {
-          two_bags_completed = true;
-          RCLCPP_INFO(
-            get_logger(),
-            "\033[1;32m[Step Back]\033[0m Selesai mempertahankan mundur %.1f detik setelah mendeteksi %d tas. Berhenti mundur.",
-            step_back_bag_keep_sec_, detected_bag_count);
-          break;
-        }
-      } else {
-        // Check 2: Jika 2 tas belum terdeteksi, mundur hingga operator/orang terdekat berjarak >= step_back_person_distance_ (1.8 m)
+      // Check 1: Mundur hingga operator/orang terdekat di depan robot berjarak >= step_back_person_distance_ (1.6 m)
+      {
         std::lock_guard<std::mutex> lock(person_mutex_);
         if ((now() - latest_person_time_).seconds() < 1.0) {
           const Person * target_operator = nullptr;
@@ -2508,17 +2517,17 @@ private:
             }
           }
         }
-
-        if (person_dist_reached) {
-          RCLCPP_INFO(
-            get_logger(),
-            "\033[1;32m[Step Back]\033[0m 2 tas belum terdeteksi, jarak operator/orang terdekat mencapai %.2f m (>= %.2f m)! Berhenti mundur.",
-            last_person_dist, step_back_person_distance_);
-          break;
-        }
       }
 
-      // Check 3: Safety check obstacle di belakang robot via LiDAR (/scan)
+      if (person_dist_reached) {
+        RCLCPP_INFO(
+          get_logger(),
+          "\033[1;32m[Step Back]\033[0m Jarak operator/orang terdekat mencapai %.2f m (>= %.2f m)! Berhenti mundur.",
+          last_person_dist, step_back_person_distance_);
+        break;
+      }
+
+      // Check 2: Safety check obstacle di belakang robot via LiDAR (/scan)
       if (enable_avoidance_) {
         sensor_msgs::msg::LaserScan::SharedPtr scan;
         {
@@ -2584,20 +2593,12 @@ private:
     if (obstacle_detected) {
       resp->success = false;
       resp->message = "Mundur dihentikan: terdeteksi rintangan di belakang robot.";
-    } else if (two_bags_completed || two_bags_detected) {
-      std::snprintf(dist_buf, sizeof(dist_buf), "%.2f", last_bag_dist);
-      char keep_buf[32];
-      std::snprintf(keep_buf, sizeof(keep_buf), "%.1f", step_back_bag_keep_sec_);
-      resp->success = true;
-      resp->message = std::string("Mundur selesai: ") + std::to_string(detected_bag_count) +
-                      " tas terdeteksi pada jarak rata-rata " + dist_buf +
-                      " m (mundur dipertahankan " + keep_buf + " s).";
     } else if (person_dist_reached) {
       std::snprintf(dist_buf, sizeof(dist_buf), "%.2f", last_person_dist);
       char target_buf[32];
       std::snprintf(target_buf, sizeof(target_buf), "%.2f", step_back_person_distance_);
       resp->success = true;
-      resp->message = std::string("Mundur selesai: 2 tas belum terdeteksi, jarak operator/orang terdekat mencapai ") + dist_buf +
+      resp->message = std::string("Mundur selesai: jarak operator/orang terdekat mencapai ") + dist_buf +
                       " m (target: " + target_buf + " m).";
     } else {
       char timeout_buf[32];
@@ -2606,7 +2607,7 @@ private:
       std::snprintf(target_buf, sizeof(target_buf), "%.2f", step_back_person_distance_);
       resp->success = false;
       resp->message = std::string("Mundur timeout (") + timeout_buf +
-                      " s) sebelum mendeteksi 2 tas atau jarak operator mencapai " + target_buf + " m.";
+                      " s) sebelum jarak operator mencapai " + target_buf + " m.";
     }
 
     RCLCPP_INFO(get_logger(), "[Step Back] %s (success=%s)", resp->message.c_str(), resp->success ? "true" : "false");
@@ -5298,6 +5299,7 @@ private:
   double max_vx_{0.32};
   double max_vy_{0.22};
   double max_wz_{0.40};
+  double min_wz_stop_{0.14};
   double occlusion_max_vx_{0.22};
   double kp_dist_{0.45};
   double kp_yaw_{0.75};

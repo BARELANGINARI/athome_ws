@@ -170,25 +170,27 @@ public:
     host_.pants_color = get_parameter("host.pants_color").as_string();
     host_.has_hat = get_parameter("host.has_hat").as_bool();
     host_.has_glasses = get_parameter("host.has_glasses").as_bool();
-    host_.attributes = {
-      host_.gender,
-      host_.shirt_color + " shirt",
-      host_.hair_color + " hair"
-    };
-    if (!host_.hair_length.empty()) {
-      host_.attributes.push_back(host_.hair_length);
-    }
-    if (!host_.hair_style.empty()) {
-      host_.attributes.push_back(host_.hair_style);
-    }
-    if (!host_.pants_color.empty()) {
-      host_.attributes.push_back(host_.pants_color);
-    }
-    if (host_.has_hat) {
-      host_.attributes.push_back("wearing hat");
-    }
-    if (host_.has_glasses) {
-      host_.attributes.push_back("wearing glasses");
+    if (!host_.name.empty()) {
+      host_.attributes = {
+        host_.gender,
+        host_.shirt_color + " shirt",
+        host_.hair_color + " hair"
+      };
+      if (!host_.hair_length.empty()) {
+        host_.attributes.push_back(host_.hair_length);
+      }
+      if (!host_.hair_style.empty()) {
+        host_.attributes.push_back(host_.hair_style);
+      }
+      if (!host_.pants_color.empty()) {
+        host_.attributes.push_back(host_.pants_color);
+      }
+      if (host_.has_hat) {
+        host_.attributes.push_back("wearing hat");
+      }
+      if (host_.has_glasses) {
+        host_.attributes.push_back("wearing glasses");
+      }
     }
     camera_width_ = requireYamlParameter<int>("camera_width");
 
@@ -204,6 +206,9 @@ public:
     nav_retry_cooldown_sec_ = requireYamlParameter<double>("nav_retry_cooldown_sec");
     no_bell_mode_ = static_cast<int>(declare_parameter<int64_t>("no_bell_mode", 1));
     bell_timeout_sec_ = declare_parameter<double>("bell_timeout_sec", 30.0);
+    wait_guest_max_dist_ = declare_parameter<double>("wait_guest_max_dist", 1.8);
+    wait_guest_max_angle_deg_ = declare_parameter<double>("wait_guest_max_angle_deg", 20.0);
+    use_static_drink_list_ = declare_parameter<bool>("use_static_drink_list", false);
     tts_timeout_sec_ = tts_min_timeout_sec_;
 
     auto loadSortNormList = [this](const std::string & param_name) {
@@ -361,6 +366,9 @@ private:
   double nav_retry_cooldown_sec_{0.0};
   int no_bell_mode_{1};                  // 1 = tanpa bel (alur biasa), 0 = dengan bel (YAMNet ONNX)
   double bell_timeout_sec_{30.0};
+  double wait_guest_max_dist_{1.8};
+  double wait_guest_max_angle_deg_{20.0};
+  bool use_static_drink_list_{false};
 
   // State & Profile Store
   struct CallbackScope {
@@ -520,7 +528,7 @@ private:
     const ReceptionistState current = state_.load();
     return current != ReceptionistState::INIT &&
            current != ReceptionistState::WAIT_DOORBELL &&
-           (current != ReceptionistState::NAV_TO_DOOR || nav_door_wait_person_active_.load()) &&
+           current != ReceptionistState::NAV_TO_DOOR &&
            current != ReceptionistState::NAV_TO_BEVERAGE &&
            current != ReceptionistState::NAV_TO_LIVING_ROOM &&
            current != ReceptionistState::RETURN_TO_LIVING_ROOM &&
@@ -711,14 +719,8 @@ private:
     }
 
     if (next_state == ReceptionistState::NAV_TO_DOOR) {
-      if (cur == ReceptionistState::INIT) {
-        nav_door_wait_person_active_ = true;
-        std::lock_guard<std::mutex> lock(vision_mutex_);
-        nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
-        nav_door_person_last_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
-      } else {
-        nav_door_wait_person_active_ = false;
-      }
+      // Langsung menuju entrance_door tanpa menunggu deteksi orang terlebih dahulu
+      nav_door_wait_person_active_ = false;
     } else if (cur == ReceptionistState::NAV_TO_DOOR) {
       nav_door_wait_person_active_ = false;
     }
@@ -1915,21 +1917,32 @@ private:
         return capitalizeWords(norm_drink);
       };
       static const std::vector<PhoneticAlias> kDrinkAliases = {
+        {"green teajasmine", "Green Tea Jasmine"}, {"green tea jasmine", "Green Tea Jasmine"},
+        {"jasmine green tea", "Green Tea Jasmine"}, {"green tee jasmine", "Green Tea Jasmine"},
+        {"greentea jasmine", "Green Tea Jasmine"},
+        {"green tee", "Green Tea"}, {"green tea", "Green Tea"}, {"greentea", "Green Tea"},
+        {"impressed berry", "Impressed Berry"}, {"impress berry", "Impressed Berry"},
+        {"impres berry", "Impressed Berry"}, {"impressed very", "Impressed Berry"},
+        {"impres", "Impressed Berry"},
+        {"coca cola", "Coca Cola"}, {"coca", "Coca Cola"}, {"coke", "Coca Cola"},
+        {"cook", "Coca Cola"}, {"koke", "Coca Cola"}, {"cock", "Coca Cola"},
+        {"mad coffe", "Mad Coffee"}, {"mad coffee", "Mad Coffee"},
+        {"med coffee", "Mad Coffee"}, {"mat coffee", "Mad Coffee"}, {"mad kopi", "Mad Coffee"},
+        {"nescafe coffe", "Nescafe Coffee"}, {"nescafe coffee", "Nescafe Coffee"},
+        {"nescafe", "Nescafe Coffee"}, {"nes cafe", "Nescafe Coffee"}, {"nescaffe", "Nescafe Coffee"},
+        {"mineral", "Mineral Water"}, {"mineral water", "Mineral Water"},
+        {"mountain do", "Mountain Dew"}, {"mountain dew", "Mountain Dew"},
+        {"minute maid", "Minute Maid"}, {"minutemaid", "Minute Maid"}, {"minute made", "Minute Maid"},
+        {"oyo", "Oyoshi"}, {"oyoshi", "Oyoshi"},
         {"cheese it", "Cheez-It"}, {"cheezit", "Cheez-It"},
         {"cheesit", "Cheez-It"}, {"cheese its", "Cheez-It"},
-        {"cook", "Coke"}, {"koke", "Coke"}, {"cock", "Coke"},
-        {"coca cola", "Coke"}, {"coca", "Coke"},
         {"springles", "Pringles"}, {"pringle", "Pringles"}, {"bringles", "Pringles"},
         {"ice tea", "Iced Tea"},
         {"orange choose", "Orange Juice"}, {"apple choose", "Apple Juice"},
         {"watter", "Water"}, {"kofi", "Coffee"}, {"copi", "Coffee"},
         {"spread", "Sprite"}, {"fenta", "Fanta"}, {"pepsy", "Pepsi"},
         {"crackers", "Cracker Box"},
-        {"teh", "Teh Hijau"}, {"tehijau", "Teh Hijau"},
-        {"green tee", "Green Tea"}, {"green tea", "Green Tea"},
-        {"mineral", "Mineral Water"}, {"mineral water", "Mineral Water"},
-        {"mountain do", "Mountain Dew"}, {"mountain dew", "Mountain Dew"},
-        {"impres", "Impressed"}, {"oyo", "Oyoshi"}
+        {"teh", "Teh Hijau"}, {"tehijau", "Teh Hijau"}
       };
       for (const auto & drink : known_drinks_) {
         if (containsWholePhrase(norm, drink) && !isNegated(drink)) return formatDrink(drink);
@@ -2144,9 +2157,11 @@ private:
         const bool is_fullbody_standing = !is_seated && (is_standing_3d || (has_lower_kpt && is_tall_bbox));
         (void)is_fullbody_standing;
 
-        // Hitung sudut target terhadap kamera (3D jika tersedia, fallback ke bbox 2D)
+        // Hitung sudut dan jarak target terhadap kamera (3D jika tersedia, fallback sudut ke bbox 2D)
         double angle = 0.0;
+        double dist_m = 0.0;
         bool has_angle = false;
+        bool has_dist = false;
         if (bbar != std::string::npos) {
           const auto bbar2 = pitem.find('|', bbar + 1);
           const std::string coord_str = (bbar2 != std::string::npos)
@@ -2158,7 +2173,9 @@ private:
               (pos_x > 0.05 || std::abs(pos_y) > 0.05))
           {
             angle = std::atan2(-pos_y, pos_x);
+            dist_m = std::hypot(pos_x, pos_y);
             has_angle = true;
+            has_dist = true;
           }
         }
         if (!has_angle && has_bbox) {
@@ -2168,7 +2185,11 @@ private:
           has_angle = true;
         }
 
-        if (!is_seated && !is_host && has_angle && std::abs(angle) <= 0.50) {
+        // Hanya terima tamu berdiri, bukan host, jarak < wait_guest_max_dist_, dan di depan robot (<= wait_guest_max_angle_deg_)
+        const double max_guest_angle_rad = wait_guest_max_angle_deg_ * M_PI / 180.0;
+        if (!is_seated && !is_host && has_angle && std::abs(angle) <= max_guest_angle_rad &&
+            has_dist && dist_m < wait_guest_max_dist_)
+        {
           has_standing_guest = true;
           break;
         }
@@ -2847,8 +2868,12 @@ private:
         }
         // Snapshot minuman meja sebelum berputar menghadap tamu di sebelah kiri
         speakAsync("This is the beverage area. Please stand on my left.", [this]() {
-          const size_t drink_count = snapshotBeveragesOnTable();
-          RCLCPP_INFO(get_logger(), "[BEVERAGE] Table snapshot locked: %zu drink(s)", drink_count);
+          if (!use_static_drink_list_) {
+            const size_t drink_count = snapshotBeveragesOnTable();
+            RCLCPP_INFO(get_logger(), "[BEVERAGE] Table snapshot locked: %zu drink(s)", drink_count);
+          } else {
+            RCLCPP_INFO(get_logger(), "[BEVERAGE] Using static known_drinks list (vision drink detection disabled)");
+          }
           rotateLeft([this](bool /*ok*/, const std::string & /*msg*/) {
             speakAsync(
               "What is your favorite drink? Please say: my favorite drink is, then the drink.",
@@ -2899,22 +2924,33 @@ private:
           std::lock_guard<std::mutex> lock(guest_mutex_);
           fav_drink = current_guest_.drink;
         }
-        bool has_arrival_drinks = false;
-        {
-          std::lock_guard<std::mutex> v_lock(vision_mutex_);
-          has_arrival_drinks = drinks_detected_on_arrival_;
-        }
         std::string report;
-        if (has_arrival_drinks) {
-          bool found_match = false;
-          const std::string side = locateBeverageSide(fav_drink, found_match);
-          if (found_match) {
-            report = "Your " + fav_drink + " is on the " + side + " of the table.";
+        if (use_static_drink_list_) {
+          const std::string norm_fav = normalize(fav_drink);
+          const bool in_list =
+            std::find(known_drinks_.begin(), known_drinks_.end(), norm_fav) != known_drinks_.end();
+          if (in_list) {
+            report = "Your " + fav_drink + " is available on the table.";
           } else {
             report = "Sorry, " + fav_drink + " is not available on the table.";
           }
         } else {
-          report = "Sorry, " + fav_drink + " is not available on the table.";
+          bool has_arrival_drinks = false;
+          {
+            std::lock_guard<std::mutex> v_lock(vision_mutex_);
+            has_arrival_drinks = drinks_detected_on_arrival_;
+          }
+          if (has_arrival_drinks) {
+            bool found_match = false;
+            const std::string side = locateBeverageSide(fav_drink, found_match);
+            if (found_match) {
+              report = "Your " + fav_drink + " is on the " + side + " of the table.";
+            } else {
+              report = "Sorry, " + fav_drink + " is not available on the table.";
+            }
+          } else {
+            report = "Sorry, " + fav_drink + " is not available on the table.";
+          }
         }
 
         speakAsync(report, [this]() {
@@ -3046,17 +3082,38 @@ private:
           // Pertahankan yaw kursi yang sudah dikunci oleh /search_chair (guest_1 & guest_2)
           // hingga fase perkenalan (INTRODUCE_G1_TO_G2 / INTRODUCE_G2_TO_G1) selesai
           if (guest_idx_ == 1) {
-            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_HOST;
-            return_yaw_only_ = true;
-            transitionTo(
-              ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Guest 1 seated; resetting yaw before introducing Guest 1 to Host");
+            if (host_.name.empty()) {
+              initCurrentGuest(2);
+              if (no_bell_mode_ == 0) {
+                transitionTo(
+                  ReceptionistState::WAIT_DOORBELL,
+                  "Guest 1 seated (no host); waiting for Guest 2 doorbell");
+              } else {
+                transitionTo(
+                  ReceptionistState::NAV_TO_DOOR,
+                  "Guest 1 seated (no host); returning to door for Guest 2");
+              }
+            } else {
+              after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_HOST;
+              return_yaw_only_ = true;
+              transitionTo(
+                ReceptionistState::RETURN_TO_LIVING_ROOM,
+                "Guest 1 seated; resetting yaw before introducing Guest 1 to Host");
+            }
           } else {
-            after_return_living_room_state_ = ReceptionistState::INTRODUCE_G2_TO_HOST;
-            return_yaw_only_ = true;
-            transitionTo(
-              ReceptionistState::RETURN_TO_LIVING_ROOM,
-              "Guest 2 seated; resetting yaw before introducing Guest 2 to Host");
+            if (host_.name.empty()) {
+              after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
+              return_yaw_only_ = true;
+              transitionTo(
+                ReceptionistState::RETURN_TO_LIVING_ROOM,
+                "Guest 2 seated (no host); resetting yaw before introducing Guest 2 to Guest 1");
+            } else {
+              after_return_living_room_state_ = ReceptionistState::INTRODUCE_G2_TO_HOST;
+              return_yaw_only_ = true;
+              transitionTo(
+                ReceptionistState::RETURN_TO_LIVING_ROOM,
+                "Guest 2 seated; resetting yaw before introducing Guest 2 to Host");
+            }
           }
         } else {
           RCLCPP_INFO_THROTTLE(
@@ -3090,6 +3147,19 @@ private:
       // PHASE 4: INTRODUCE BOTH SEATED GUESTS TO EACH OTHER & SIMILARITY BONUS
       // ------------------------------------------------------------------------
       case ReceptionistState::INTRODUCE_G1_TO_HOST: {
+        if (host_.name.empty()) {
+          initCurrentGuest(2);
+          if (no_bell_mode_ == 0) {
+            transitionTo(
+              ReceptionistState::WAIT_DOORBELL,
+              "Skipped G1-to-Host intro (no host); waiting for Guest 2 doorbell");
+          } else {
+            transitionTo(
+              ReceptionistState::NAV_TO_DOOR,
+              "Skipped G1-to-Host intro (no host); returning to door for Guest 2");
+          }
+          break;
+        }
         PersonProfile host_copy, guest1;
         {
           std::lock_guard<std::mutex> lock(guest_mutex_);
@@ -3154,6 +3224,14 @@ private:
       }
 
       case ReceptionistState::INTRODUCE_G2_TO_HOST: {
+        if (host_.name.empty()) {
+          after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
+          return_yaw_only_ = true;
+          transitionTo(
+            ReceptionistState::RETURN_TO_LIVING_ROOM,
+            "Skipped G2-to-Host intro (no host); resetting yaw before introducing Guest 2 to Guest 1");
+          break;
+        }
         PersonProfile host_copy, guest2;
         {
           std::lock_guard<std::mutex> lock(guest_mutex_);
@@ -3326,27 +3404,34 @@ private:
             });
             break;
           }
-          all_people = {host_, guests_[0], guests_[1]};
+          if (host_.name.empty()) {
+            all_people = {guests_[0], guests_[1]};
+          } else {
+            all_people = {host_, guests_[0], guests_[1]};
+          }
         }
 
         std::string similarity_speech;
-        const std::string h_int = normalize(all_people[0].interest);
-        const std::string g1_int = normalize(all_people[1].interest);
-        const std::string g2_int = normalize(all_people[2].interest);
-        const std::string h_cat = canonicalInterestCategory(all_people[0].interest);
-        const std::string g1_cat = canonicalInterestCategory(all_people[1].interest);
-        const std::string g2_cat = canonicalInterestCategory(all_people[2].interest);
+        if (all_people.size() >= 3) {
+          const std::string h_int = normalize(all_people[0].interest);
+          const std::string g1_int = normalize(all_people[1].interest);
+          const std::string g2_int = normalize(all_people[2].interest);
+          const std::string h_cat = canonicalInterestCategory(all_people[0].interest);
+          const std::string g1_cat = canonicalInterestCategory(all_people[1].interest);
+          const std::string g2_cat = canonicalInterestCategory(all_people[2].interest);
 
-        if (!h_int.empty() && h_int == g1_int && g1_int == g2_int) {
-          similarity_speech =
-            all_people[0].name + ", " + all_people[1].name + ", and " +
-            all_people[2].name + " share the same interest: " +
-            all_people[1].interest + ".";
-        } else if (!h_cat.empty() && h_cat == g1_cat && g1_cat == g2_cat) {
-          similarity_speech =
-            all_people[0].name + ", " + all_people[1].name + ", and " +
-            all_people[2].name + " all like " + h_cat + ".";
-        } else {
+          if (!h_int.empty() && h_int == g1_int && g1_int == g2_int) {
+            similarity_speech =
+              all_people[0].name + ", " + all_people[1].name + ", and " +
+              all_people[2].name + " share the same interest: " +
+              all_people[1].interest + ".";
+          } else if (!h_cat.empty() && h_cat == g1_cat && g1_cat == g2_cat) {
+            similarity_speech =
+              all_people[0].name + ", " + all_people[1].name + ", and " +
+              all_people[2].name + " all like " + h_cat + ".";
+          }
+        }
+        if (similarity_speech.empty()) {
           for (size_t i = 0; i < all_people.size(); ++i) {
             for (size_t j = i + 1; j < all_people.size(); ++j) {
               const std::string int_i = normalize(all_people[i].interest);
