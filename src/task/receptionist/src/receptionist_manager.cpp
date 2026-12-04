@@ -1012,7 +1012,7 @@ private:
       current_guest_.has_glasses ? "yes" : "no", glasses_cnt, total_frames);
   }
 
-  [[maybe_unused]] static std::string formatPersonDescription(const PersonProfile & person)
+  static std::string formatPersonDescription(const PersonProfile & person)
   {
     const bool has_gender = !isPlaceholderAttr(person.gender) &&
                             (person.gender == "male" || person.gender == "female");
@@ -1139,6 +1139,20 @@ private:
       out += ", " + parts[i];
     }
     return out;
+  }
+
+  static std::string buildIntroductionSpeech(
+    const std::string & listener_name,
+    const PersonProfile & introduced)
+  {
+    const std::string desc = formatPersonDescription(introduced);
+    std::string text = "Hello " + listener_name + ", this is " + introduced.name + ". ";
+    if (!desc.empty()) {
+      text += desc + ". ";
+    }
+    text += introduced.name + "'s favorite drink is " + introduced.drink +
+            ", and interest is " + introduced.interest + ".";
+    return text;
   }
 
   bool isPersonInFront() const
@@ -2253,13 +2267,15 @@ private:
         guests_.clear();
         initCurrentGuest(1);
         publishGuestNames();
-        if (no_bell_mode_ == 0) {
-          transitionTo(
-            ReceptionistState::WAIT_DOORBELL,
-            "Start cycle for Guest 1; waiting for doorbell");
-        } else {
-          transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
-        }
+        clearLivingRoomLocks([this]() {
+          if (no_bell_mode_ == 0) {
+            transitionTo(
+              ReceptionistState::WAIT_DOORBELL,
+              "Start cycle for Guest 1; waiting for doorbell");
+          } else {
+            transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
+          }
+        });
         break;
 
       // ------------------------------------------------------------------------
@@ -2788,10 +2804,7 @@ private:
         }
 
         auto speakG1ToHost = [this, host_copy, guest1]() {
-          const std::string text =
-            "Hello " + host_copy.name + ", this is " + guest1.name + ". " +
-            guest1.name + "'s favorite drink is " + guest1.drink +
-            ", and interest is " + guest1.interest + ".";
+          const std::string text = buildIntroductionSpeech(host_copy.name, guest1);
 
           speakAsync(text, [this]() {
             initCurrentGuest(2);
@@ -2853,10 +2866,7 @@ private:
         }
 
         auto speakG2ToHost = [this, host_copy, guest2]() {
-          const std::string text =
-            "Hello " + host_copy.name + ", this is " + guest2.name + ". " +
-            guest2.name + "'s favorite drink is " + guest2.drink +
-            ", and interest is " + guest2.interest + ".";
+          const std::string text = buildIntroductionSpeech(host_copy.name, guest2);
 
           speakAsync(text, [this]() {
             after_return_living_room_state_ = ReceptionistState::INTRODUCE_G1_TO_G2;
@@ -2915,10 +2925,7 @@ private:
             guest2 = guests_[1];
           }
 
-          const std::string text =
-            "Hello " + guest1.name + ", this is " + guest2.name + ". " +
-            guest2.name + "'s favorite drink is " + guest2.drink +
-            ", and interest is " + guest2.interest + ".";
+          const std::string text = buildIntroductionSpeech(guest1.name, guest2);
 
           speakAsync(text, [this]() {
             after_return_living_room_state_ = ReceptionistState::EVALUATE_SIMILARITY;

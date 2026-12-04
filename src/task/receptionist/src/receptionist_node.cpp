@@ -2656,10 +2656,6 @@ public:
       return;
     }
 
-    if (target_name == "door") {
-      clearLivingRoomLocks();
-    }
-
     Waypoint wp = getWaypoint(target_name);
 
     publishStatus(
