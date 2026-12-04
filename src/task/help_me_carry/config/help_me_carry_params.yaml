@@ -22,6 +22,9 @@ help_me_carry_node:
     strict_id_lock: true                      # Kunci ID target
     follow_stop_distance: 0.70                # Jarak berhenti ikut
     follow_start_distance: 1.00               # Jarak mulai ikut
+    operator_approach_distance: 0.70          # Threshold jarak dekati operator di awal
+    operator_approach_speed: 0.25             # Kecepatan maju dekati operator
+    operator_approach_timeout: 15.0           # Timeout dekati operator
     bag_stop_distance: 0.45                   # Jarak berhenti tas
     bag_frame_width: 672.0                    # Lebar frame tas
     bag_frame_height: 376.0                   # Tinggi frame tas

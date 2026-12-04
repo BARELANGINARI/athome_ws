@@ -252,6 +252,9 @@ public:
     strict_id_lock_ = declare_parameter<bool>("strict_id_lock", true);
     stop_distance_ = declare_parameter<double>("follow_stop_distance", 0.5);
     start_distance_ = declare_parameter<double>("follow_start_distance", 0.7);
+    operator_approach_distance_ = declare_parameter<double>("operator_approach_distance", stop_distance_);
+    operator_approach_speed_ = declare_parameter<double>("operator_approach_speed", 0.25);
+    operator_approach_timeout_ = declare_parameter<double>("operator_approach_timeout", 15.0);
     bag_stop_distance_ = declare_parameter<double>("bag_stop_distance", 0.60);
     bag_frame_width_ = declare_parameter<double>("bag_frame_width", 672.0);
     bag_frame_height_ = declare_parameter<double>("bag_frame_height", 376.0);
@@ -560,6 +563,22 @@ public:
       "/help_me_carry/step_back",
       [this](const std::shared_ptr<Trigger::Request> req, std::shared_ptr<Trigger::Response> resp) {
         handle_step_back(req, resp);
+      },
+      rclcpp::ServicesQoS(),
+      cb_group_);
+
+    approach_operator_srv_ = create_service<Trigger>(
+      "/task/approach_operator",
+      [this](const std::shared_ptr<Trigger::Request> req, std::shared_ptr<Trigger::Response> resp) {
+        handle_approach_operator(req, resp);
+      },
+      rclcpp::ServicesQoS(),
+      cb_group_);
+
+    approach_operator_srv_alias_ = create_service<Trigger>(
+      "/help_me_carry/approach_operator",
+      [this](const std::shared_ptr<Trigger::Request> req, std::shared_ptr<Trigger::Response> resp) {
+        handle_approach_operator(req, resp);
       },
       rclcpp::ServicesQoS(),
       cb_group_);
@@ -2591,6 +2610,227 @@ private:
     }
 
     RCLCPP_INFO(get_logger(), "[Step Back] %s (success=%s)", resp->message.c_str(), resp->success ? "true" : "false");
+  }
+
+  void handle_approach_operator(
+    const std::shared_ptr<Trigger::Request> /*req*/,
+    std::shared_ptr<Trigger::Response> resp)
+  {
+    RCLCPP_INFO(
+      get_logger(),
+      "\033[1;36m[Approach Operator]\033[0m Mendekati operator hingga threshold <= %.2f m (speed: %.2f m/s, timeout: %.1f s)...",
+      operator_approach_distance_, operator_approach_speed_, operator_approach_timeout_);
+
+    if (is_following_) {
+      auto dummy = std::make_shared<Trigger::Response>();
+      handle_stop_follow(dummy);
+    }
+
+    const auto t_start = now();
+    auto last_valid_time = t_start;
+    auto in_dist_since = t_start;
+    bool has_in_dist_since = false;
+    bool has_valid = false;
+    bool reached = false;
+    bool target_lost = false;
+    bool obstacle_detected = false;
+    double last_dist = 0.0;
+    double last_bearing = 0.0;
+    int reached_frames = 0;
+
+    while (rclcpp::ok()) {
+      const auto current_time = now();
+      if ((current_time - t_start).seconds() > operator_approach_timeout_) {
+        RCLCPP_WARN(
+          get_logger(),
+          "[Approach Operator] Timeout (%.1f s) tercapai (dist=%.2f m).",
+          operator_approach_timeout_, last_dist);
+        break;
+      }
+
+      bool found_now = false;
+      double cur_dist = 0.0;
+      double cur_bearing = 0.0;
+      {
+        std::lock_guard<std::mutex> lock(person_mutex_);
+        if ((current_time - latest_person_time_).seconds() < 1.0) {
+          double min_op_dist = 1e9;
+          double min_person_dist = 1e9;
+          double op_bearing = 0.0;
+          double person_bearing = 0.0;
+
+          for (const auto & p : latest_persons_) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x <= 0.10) continue;
+            const double d = std::hypot(p.x, p.y);
+            if (d > max_range_ || d < 0.15) continue;
+            // Konvensi sumbu kamera/robot sama dengan line 774: > 0 kiri, < 0 kanan
+            const double b = std::atan2(-p.y, p.x);
+
+            if (p.is_operator && d < min_op_dist) {
+              min_op_dist = d;
+              op_bearing = b;
+            }
+            if (d < min_person_dist) {
+              min_person_dist = d;
+              person_bearing = b;
+            }
+          }
+
+          if (min_op_dist < 1e8) {
+            found_now = true;
+            cur_dist = min_op_dist;
+            cur_bearing = op_bearing;
+          } else if (min_person_dist < 1e8) {
+            found_now = true;
+            cur_dist = min_person_dist;
+            cur_bearing = person_bearing;
+          }
+        }
+      }
+
+      if (found_now) {
+        has_valid = true;
+        last_dist = cur_dist;
+        last_bearing = cur_bearing;
+        last_valid_time = current_time;
+      } else if ((current_time - last_valid_time).seconds() > 1.5) {
+        RCLCPP_WARN(get_logger(), "[Approach Operator] Operator hilang dari pandangan (> 1.5 s); berhenti.");
+        target_lost = true;
+        break;
+      }
+
+      geometry_msgs::msg::Twist twist;
+      if (!has_valid) {
+        cmd_vel_pub_->publish(twist);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        continue;
+      }
+
+      if (last_dist <= operator_approach_distance_) {
+        if (!has_in_dist_since) {
+          in_dist_since = current_time;
+          has_in_dist_since = true;
+        }
+        if (std::abs(last_bearing) <= deadband_stop_ ||
+            (current_time - in_dist_since).seconds() >= 2.0)
+        {
+          reached_frames++;
+          cmd_vel_pub_->publish(twist);
+          if (reached_frames >= 2) {
+            reached = true;
+            break;
+          }
+        } else {
+          twist.linear.x = 0.0;
+          twist.angular.z = std::clamp(kp_yaw_ * last_bearing, -max_wz_, max_wz_);
+          cmd_vel_pub_->publish(twist);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        continue;
+      }
+
+      reached_frames = 0;
+      has_in_dist_since = false;
+
+      // Safety check obstacle di depan robot via LiDAR (/scan), mengabaikan kaki operator
+      if (enable_avoidance_) {
+        sensor_msgs::msg::LaserScan::SharedPtr scan;
+        {
+          std::lock_guard<std::mutex> lock(scan_mutex_);
+          scan = latest_scan_;
+        }
+        if (scan && !scan->ranges.empty()) {
+          double laser_tx = 0.0, laser_ty = 0.0, laser_yaw = 3.1415926535;
+          try {
+            auto tf_laser = tf_buffer_->lookupTransform(
+              frame_base_, scan->header.frame_id, tf2::TimePointZero);
+            laser_tx = tf_laser.transform.translation.x;
+            laser_ty = tf_laser.transform.translation.y;
+            const auto & rq = tf_laser.transform.rotation;
+            const double siny = 2.0 * (rq.w * rq.z + rq.x * rq.y);
+            const double cosy = 1.0 - 2.0 * (rq.y * rq.y + rq.z * rq.z);
+            laser_yaw = std::atan2(siny, cosy);
+          } catch (const tf2::TransformException &) {
+            laser_yaw = 3.1415926535;
+          }
+
+          const int num_readings = static_cast<int>(scan->ranges.size());
+          for (int i = 0; i < num_readings; ++i) {
+            const float r = scan->ranges[i];
+            if (!std::isfinite(r) || r < scan->range_min || r > scan->range_max) continue;
+            const double angle_laser = scan->angle_min + i * scan->angle_increment;
+            double angle_base = angle_laser + laser_yaw;
+            angle_base = std::atan2(std::sin(angle_base), std::cos(angle_base));
+            const double obs_x = laser_tx + r * std::cos(angle_base);
+            const double obs_y = laser_ty + r * std::sin(angle_base);
+
+            if (std::hypot(obs_x, obs_y) < footprint_radius_) continue;
+            if (std::abs(angle_base - last_bearing) < 0.30 && std::abs(r - last_dist) < 0.40) continue;
+
+            if (obs_x > footprint_radius_ && obs_x < min_stop_x_ &&
+                std::abs(obs_y) < corridor_width_)
+            {
+              obstacle_detected = true;
+              break;
+            }
+          }
+        }
+      }
+      if (obstacle_detected) {
+        RCLCPP_WARN(
+          get_logger(),
+          "[Approach Operator] Terdeteksi rintangan di depan robot! Berhenti demi keselamatan.");
+        break;
+      }
+
+      const double dist_err = std::max(0.0, last_dist - operator_approach_distance_);
+      const double max_v = std::clamp(std::abs(operator_approach_speed_), min_vx_, max_vx_);
+      const double v_desired = std::clamp(kp_dist_ * dist_err, min_vx_, max_v);
+      if (std::abs(last_bearing) > 1.10) {
+        twist.linear.x = 0.0;
+      } else {
+        twist.linear.x = v_desired * std::max(0.25, std::cos(last_bearing));
+      }
+
+      double eff_bearing = 0.0;
+      if (last_bearing > deadband_moving_) {
+        eff_bearing = last_bearing - deadband_moving_;
+      } else if (last_bearing < -deadband_moving_) {
+        eff_bearing = last_bearing + deadband_moving_;
+      }
+      twist.angular.z = std::clamp(kp_yaw_ * eff_bearing, -max_wz_, max_wz_);
+      cmd_vel_pub_->publish(twist);
+
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+
+    geometry_msgs::msg::Twist stop_twist;
+    cmd_vel_pub_->publish(stop_twist);
+
+    char dist_buf[32];
+    char target_buf[32];
+    std::snprintf(dist_buf, sizeof(dist_buf), "%.2f", last_dist);
+    std::snprintf(target_buf, sizeof(target_buf), "%.2f", operator_approach_distance_);
+
+    resp->success = reached;
+    if (reached) {
+      resp->message = std::string("Operator tercapai pada jarak ") + dist_buf +
+                      " m (threshold: " + target_buf + " m).";
+    } else if (obstacle_detected) {
+      resp->message = "Approach dihentikan: terdeteksi rintangan di depan robot.";
+    } else if (target_lost) {
+      resp->message = "Approach dihentikan: operator hilang dari pandangan.";
+    } else {
+      char timeout_buf[32];
+      std::snprintf(timeout_buf, sizeof(timeout_buf), "%.1f", operator_approach_timeout_);
+      resp->message = std::string("Approach timeout (") + timeout_buf +
+                      " s) sebelum mencapai jarak " + target_buf + " m (terakhir: " + dist_buf + " m).";
+    }
+
+    RCLCPP_INFO(
+      get_logger(),
+      "[Approach Operator] %s (success=%s)",
+      resp->message.c_str(), resp->success ? "true" : "false");
   }
 
   double get_robot_heading()
@@ -5132,6 +5372,9 @@ private:
   double step_back_timeout_{30.0};
   int step_back_target_bags_{2};
   double step_back_bag_keep_sec_{1.0};
+  double operator_approach_distance_{0.70};
+  double operator_approach_speed_{0.25};
+  double operator_approach_timeout_{15.0};
 
   rclcpp::Time last_filter_time_;
   bool has_last_filter_time_{false};
@@ -5180,6 +5423,8 @@ private:
   rclcpp::Service<Trigger>::SharedPtr align_bag_srv_;
   rclcpp::Service<Trigger>::SharedPtr step_back_srv_;
   rclcpp::Service<Trigger>::SharedPtr step_back_srv_alias_;
+  rclcpp::Service<Trigger>::SharedPtr approach_operator_srv_;
+  rclcpp::Service<Trigger>::SharedPtr approach_operator_srv_alias_;
   rclcpp::Service<Trigger>::SharedPtr rotate_safe_srv_;
   rclcpp::Service<Trigger>::SharedPtr rotate_safe_srv_alias_;
   rclcpp::Service<Trigger>::SharedPtr homing_srv_;

@@ -150,6 +150,8 @@ public:
       "/follow/stop", rclcpp::ServicesQoS(), callback_group_);
     step_back_client_ = create_client<Trigger>(
       "/task/step_back", rclcpp::ServicesQoS(), callback_group_);
+    approach_operator_client_ = create_client<Trigger>(
+      "/task/approach_operator", rclcpp::ServicesQoS(), callback_group_);
     align_bag_client_ = create_client<Trigger>(
       "/task/align_bag", rclcpp::ServicesQoS(), callback_group_);
     grab_bag_client_ = create_client<Trigger>(
@@ -280,6 +282,7 @@ private:
   rclcpp::Time last_stopped_status_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time arrival_confirm_deadline_{0, 0, RCL_ROS_TIME};
   rclcpp::Time arrival_confirm_cooldown_until_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time approach_retry_after_{0, 0, RCL_ROS_TIME};
 
   // ----------------------------------------------------------------------------
   // Node Interfaces (Pub, Sub, Clients)
@@ -301,6 +304,7 @@ private:
   TriggerClient::SharedPtr follow_start_client_;
   TriggerClient::SharedPtr follow_stop_client_;
   TriggerClient::SharedPtr step_back_client_;
+  TriggerClient::SharedPtr approach_operator_client_;
   TriggerClient::SharedPtr align_bag_client_;
   TriggerClient::SharedPtr grab_bag_client_;
   TriggerClient::SharedPtr adaptive_grasp_client_;
@@ -394,6 +398,7 @@ private:
     }
     if (next_state == TaskState::CHECK_OPERATOR_PRESENCE) {
       last_operator_warn_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      approach_retry_after_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     }
     if (next_state == TaskState::WAIT_BAG_POINTING) {
       detected_gesture_ = "NONE";
@@ -1097,16 +1102,42 @@ private:
         break;
 
       // ------------------------------------------------------------------------
-      // State 1: CHECK_OPERATOR_PRESENCE - Memastikan operator terlihat di depan
+      // State 1: CHECK_OPERATOR_PRESENCE - Memastikan operator terlihat di depan,
+      // mendekat ke threshold, lalu menanyakan kesiapan "robot follow me!"
       // ------------------------------------------------------------------------
       case TaskState::CHECK_OPERATOR_PRESENCE:
         if (isOperatorInFront()) {
-          RCLCPP_INFO(get_logger(), "\033[1;32m[HELP_ME_CARRY]\033[0m\n  Operator: In front");
-          speakAsync(
-            "If you are ready? please guide me to the place, and say, robot follow me!",
-            [this]() {
-              transitionTo(TaskState::WAIT_START_COMMAND, "Operator in front confirmed");
-            });
+          if (now() < approach_retry_after_) {
+            break;
+          }
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[HELP_ME_CARRY]\033[0m\n  Operator: In front -> mendekati operator hingga threshold");
+          busy_ = true;
+          callTrigger(
+            approach_operator_client_, "/task/approach_operator",
+            [this](bool success, const std::string & message) {
+              if (!success) {
+                RCLCPP_WARN(
+                  get_logger(),
+                  "\033[1;33m[APPROACH]\033[0m Gagal mendekati operator: %s",
+                  message.c_str());
+                approach_retry_after_ = now() + rclcpp::Duration::from_seconds(2.0);
+                busy_ = false;
+                return;
+              }
+              RCLCPP_INFO(
+                get_logger(),
+                "\033[1;32m[APPROACH]\033[0m %s -> meminta perintah follow me",
+                message.c_str());
+              speakAsync(
+                "If you are ready? please guide me to the place, and say, robot follow me!",
+                [this]() {
+                  transitionTo(TaskState::WAIT_START_COMMAND, "Operator approached and confirmed");
+                });
+              busy_ = false;
+            },
+            20.0);
         } else {
           if ((now() - last_operator_warn_time_).seconds() > 4.0) {
             last_operator_warn_time_ = now();
