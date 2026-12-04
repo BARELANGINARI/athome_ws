@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Script Pra-Registrasi Wajah Host (Opsi A) Sebelum Task Receptionist Dimulai
-# Penggunaan: ./register_host.sh [NamaHost] (default: Revaldo)
+# Penggunaan: ./register_host.sh [NamaHost] (default: David)
 # ==============================================================================
 
-HOST_NAME="${1:-Revaldo}"
+HOST_NAME="${1:-David}"
 
 echo "===================================================================="
 echo " [Receptionist] Mendaftarkan Wajah Host: \"${HOST_NAME}\""
