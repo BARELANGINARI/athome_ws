@@ -965,6 +965,18 @@ public:
       guest_2_name_lower = toLower(guest_2_name_);
     }
 
+    bool has_locked_g1 = false, has_locked_g2 = false;
+    double locked_g1 = 0.0, locked_g2 = 0.0;
+    {
+      std::lock_guard<std::mutex> lock(living_room_lock_mutex_);
+      has_locked_g1 = has_locked_guest1_yaw_;
+      locked_g1 = locked_guest1_yaw_;
+      has_locked_g2 = has_locked_guest2_yaw_;
+      locked_g2 = locked_guest2_yaw_;
+    }
+    double cur_yaw = 0.0;
+    const bool have_cur_yaw = getRobotYaw(cur_yaw);
+
     std::stringstream ss(data);
     std::string item;
     double best_priority = -1e9;
@@ -1069,35 +1081,35 @@ public:
         // Prioritaskan tamu yang paling lurus di depan kamera, lalu jarak terdekat
         priority = 100.0 - (std::abs(angle) * 40.0) - (dist * 10.0);
       } else if (target_role == "host" || target_role == "guest") {
-        // GATING POSTUR & JARAK: Tamu yang sedang dipandu berdiri dekat robot (< 1.4m)
-        // BUKAN Host di ruang tamu!
-        if (!is_sitting && dist < 1.4) {
+        // Host adalah orang yang duduk dan belum terdaftar sebagai guest
+        if (!is_sitting) {
+          continue;
+        }
+        const bool is_g1_name = !guest_1_name_lower.empty() &&
+          label_lower.find(guest_1_name_lower) != std::string::npos;
+        const bool is_g2_name = !guest_2_name_lower.empty() &&
+          label_lower.find(guest_2_name_lower) != std::string::npos;
+        const bool is_pending = (label_lower.rfind("__pending_", 0) == 0);
+        const bool is_unregistered = (label_lower == "seated" || label_lower == "guest" ||
+          label_lower == "person" || label_lower == "unknown");
+        if (is_g1_name || is_g2_name || is_pending || !is_unregistered) {
           continue;
         }
 
-        if (!host_name_lower.empty() && label_lower.find(host_name_lower) != std::string::npos) {
-          is_match = true;
-          priority = 100.0;
-        } else if (label_lower.find("host") != std::string::npos) {
-          is_match = true;
-          priority = 95.0;
-        } else if (is_sitting && dist < host_seated_max_dist_) {
-          // Orang duduk di kursi yang bukan Guest 1 atau Guest 2
-          const bool is_g1 = !guest_1_name_lower.empty() && label_lower.find(guest_1_name_lower) != std::string::npos;
-          const bool is_g2 = !guest_2_name_lower.empty() && label_lower.find(guest_2_name_lower) != std::string::npos;
-          if (!is_g1 && !is_g2) {
-            is_match = true;
-            priority = 90.0;
+        if (have_cur_yaw) {
+          const double cand_yaw = normalize_angle(cur_yaw + angle);
+          if (has_locked_g1 && std::abs(normalize_angle(cand_yaw - locked_g1)) < 0.30) {
+            continue;
           }
-        } else if ((label_lower == "guest" || label_lower == "person" || label_lower == "unknown") &&
-                   (guest_1_name_lower.empty() || label_lower.find(guest_1_name_lower) == std::string::npos) &&
-                   (guest_2_name_lower.empty() || label_lower.find(guest_2_name_lower) == std::string::npos) &&
-                   dist < 5.0) {
-          // Fallback jika belum dikenali wajah: hanya terima jika duduk atau berada di area duduk (>= 1.5m)
-          if (is_sitting || dist >= 1.5) {
-            is_match = true;
-            priority = is_sitting ? 85.0 : (70.0 - dist);
+          if (has_locked_g2 && std::abs(normalize_angle(cand_yaw - locked_g2)) < 0.30) {
+            continue;
           }
+        }
+
+        const double max_host_dist = std::max(host_seated_max_dist_, 3.5);
+        if (dist <= max_host_dist) {
+          is_match = true;
+          priority = 100.0 - (dist * 5.0) - (std::abs(angle) * 10.0);
         }
       } else if (target_role == "guest_1") {
         // GATING POSTUR & JARAK: Di Cycle 2 Guest 1 sudah duduk di ruang tamu.
@@ -1781,7 +1793,19 @@ public:
         std::lock_guard<std::mutex> lock(chair_mutex_);
         if (occupied_chair_detected_ && (now() - last_occupied_chair_time_).seconds() < 2.0) {
           EmptyChairTarget occ = parseOccupiedChair(latest_occupied_chair_info_);
-          if (occ.valid && occ.dist < host_seated_max_dist_) {
+          const double max_host_dist = std::max(host_seated_max_dist_, 3.5);
+          bool collides_guest_yaw = false;
+          if (occ.valid && have_yaw) {
+            const double occ_yaw = normalize_angle(cur_yaw + occ.angle_err);
+            std::lock_guard<std::mutex> l_lock(living_room_lock_mutex_);
+            if (has_locked_guest1_yaw_ && std::abs(normalize_angle(occ_yaw - locked_guest1_yaw_)) < 0.30) {
+              collides_guest_yaw = true;
+            }
+            if (has_locked_guest2_yaw_ && std::abs(normalize_angle(occ_yaw - locked_guest2_yaw_)) < 0.30) {
+              collides_guest_yaw = true;
+            }
+          }
+          if (occ.valid && !collides_guest_yaw && occ.dist <= max_host_dist) {
             target.valid = true;
             target.angle_err = occ.angle_err;
             target.dist = occ.dist;
@@ -1882,6 +1906,22 @@ public:
     // Hentikan robot
     stopRobot();
     is_facing_person_ = false;
+
+    if (target_role == "host" && person_found) {
+      double final_yaw = 0.0;
+      if (getRobotYaw(final_yaw)) {
+        const double lock_yaw = aligned ? final_yaw : normalize_angle(final_yaw + current_target.angle_err);
+        {
+          std::lock_guard<std::mutex> lock(living_room_lock_mutex_);
+          locked_host_yaw_ = lock_yaw;
+          has_locked_host_yaw_ = true;
+        }
+        RCLCPP_INFO(
+          get_logger(),
+          "\033[1;32m[FACE PERSON]\033[0m Locked Host yaw: %.2f rad (%.1f deg)",
+          lock_yaw, lock_yaw * 180.0 / M_PI);
+      }
+    }
 
     if (person_found && aligned) {
       res->success = true;

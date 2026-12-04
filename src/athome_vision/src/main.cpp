@@ -3546,9 +3546,14 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
   std::string host_photo = custom_photo_path.empty()
     ? get_parameter("host_photo").as_string()
     : custom_photo_path;
+  if (host_photo.empty()) {
+    RCLCPP_INFO(get_logger(),
+      "\033[1;36m[RECEPTIONIST]\033[0m host_photo kosong; skip pra-registrasi Host (dikenali sebagai tamu duduk tak terdaftar).");
+    return;
+  }
   std::vector<float> feat;
   cv::Mat img;
-  if (!host_photo.empty()) {
+  {
     std::string full_path = resolvePath(host_photo);
     if (!std::filesystem::exists(full_path)) {
       std::string fallback = resolvePath("models/" + host_photo);
@@ -3562,6 +3567,12 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
         feat = analyzer_.extractFaceFromImage(img);
       }
     }
+  }
+  if (feat.empty()) {
+    RCLCPP_WARN(get_logger(),
+      "\033[1;33m[RECEPTIONIST]\033[0m Foto host '%s' tidak valid/termuat; skip pra-registrasi Host.",
+      host_photo.c_str());
+    return;
   }
 
   std::string detected_shirt;
