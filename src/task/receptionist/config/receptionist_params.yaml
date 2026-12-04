@@ -11,8 +11,8 @@ receptionist_node:
       yaw: -90.0                          # Sudut hadap minuman
     living_room:
       x: 2.1                            # Posisi X tamu
-      y: 1.0                             # Posisi Y tamu
-      yaw: 1.8                          # Sudut hadap tamu
+      y: 1.7                             # Posisi Y tamu
+      yaw: 2.1                          # Sudut hadap tamu
 
     # Operational settings
     global_frame: "map"                    # Frame peta global
@@ -197,12 +197,12 @@ vision:
     botol_model: ""                        # Tidak dipakai di receptionist
     soda_model: ""                         # Tidak dipakai di receptionist
     milk_model: ""                         # Tidak dipakai di receptionist
-    teh_hijau_model: "models/receptionist/teh_hijau.onnx" # Model teh hijau
-    greentea_model: "models/receptionist/greentea.onnx" # Model green tea
-    impressed_model: "models/receptionist/impressed.onnx" # Model impressed
-    mineral_water_model: "models/receptionist/mineral_water.onnx" # Model air mineral
-    oyoshi_model: "models/receptionist/oyoshi.onnx" # Model oyoshi
-    mountain_dew_model: "models/receptionist/mountain_dew.onnx" # Model mountain dew
+    teh_hijau_model: ""                    # Dinonaktifkan sementara
+    greentea_model: ""                     # Dinonaktifkan sementara
+    impressed_model: ""                    # Dinonaktifkan sementara
+    mineral_water_model: ""                # Dinonaktifkan sementara
+    oyoshi_model: ""                       # Dinonaktifkan sementara
+    mountain_dew_model: ""                 # Dinonaktifkan sementara
     drink_min_area: 180.0                  # Luas min minuman
     drink_conf: 0.48                       # Ambang skor minuman
     water_conf: 0.45                       # Ambang skor mineral water (diseimbangkan agar tidak menyerobot label lain)
@@ -222,8 +222,8 @@ vision:
     color_labels: "models/receptionist/color_names.txt" # Label warna pakaian
     hair_model: "models/receptionist/hair_model.onnx" # Model warna rambut
     hair_labels: "models/receptionist/hair_names.txt" # Label warna rambut
-    hat_model: "models/receptionist/hat.onnx" # Model deteksi topi
-    glasses_model: "models/receptionist/glasses.onnx" # Model deteksi kacamata
+    hat_model: ""                          # Dinonaktifkan sementara di receptionist
+    glasses_model: ""                      # Dinonaktifkan sementara di receptionist
     accessory_conf: 0.18               # Confidence threshold deteksi kacamata (YOLO-World)
     hat_conf: 0.60                     # Confidence threshold deteksi topi (hindari false positive rambut)
     debug_window: true                     # Tampilkan jendela preview

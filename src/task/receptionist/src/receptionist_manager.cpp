@@ -2834,24 +2834,14 @@ private:
           } else {
             report = "Sorry, " + fav_drink + " is not available on the table.";
           }
-
-        if (has_arrival_drinks && isBeverageOnTable(fav_drink)) {
-          report = "Your " + fav_drink + " is on the table.";
-
         } else {
           bool has_arrival_drinks = false;
           {
             std::lock_guard<std::mutex> v_lock(vision_mutex_);
             has_arrival_drinks = drinks_detected_on_arrival_;
           }
-          if (has_arrival_drinks) {
-            bool found_match = false;
-            const std::string side = locateBeverageSide(fav_drink, found_match);
-            if (found_match) {
-              report = "Your " + fav_drink + " is on the " + side + " of the table.";
-            } else {
-              report = "Sorry, " + fav_drink + " is not available on the table.";
-            }
+          if (has_arrival_drinks && isBeverageOnTable(fav_drink)) {
+            report = "Your " + fav_drink + " is on the table.";
           } else {
             report = "Sorry, " + fav_drink + " is not available on the table.";
           }

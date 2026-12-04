@@ -5811,12 +5811,14 @@ void ZedNode::processChairs(const cv::Mat & bgr, const sl::Mat & cloud)
         if (dist_3d > max_dist_3d) return 0.0;
       }
 
-      // Syarat kelayakan:
-      // Overlap 2D memadai (> 15% dari kursi atau orang) ATAU keselarasan horizontal dengan posisi tubuh/postur duduk
-      const bool qualified = (overlap_chair > 0.15 || overlap_person > 0.15) ||
-                             (x_ratio > 0.20 &&
-                              (hip_inside || center_inside || chair_center_inside ||
-                               kpt_inside || person.is_sitting_posture));
+      // Syarat kelayakan (diperketat agar ujung tangan/baju dari samping tidak menandai kursi kosong sebagai seated):
+      // Overlap 2D kuat (> 35% dari kursi atau orang) ATAU keselarasan horizontal kuat (> 35%) + pusat tubuh/pinggul di dalam kursi + overlap minimal (> 15%)
+      const bool strong_overlap = (overlap_chair > 0.35 || overlap_person > 0.35);
+      const bool aligned_core =
+        (x_ratio > 0.35) &&
+        (overlap_chair > 0.15 || overlap_person > 0.15) &&
+        (hip_inside || center_inside || chair_center_inside);
+      const bool qualified = strong_overlap || aligned_core;
 
       if (!qualified) return 0.0;
 
