@@ -6,7 +6,7 @@
 // Alur Strategi (< 6:00 menit, tanpa dynamic gaze & tanpa buka pintu):
 //   Guest 1 : Entrance Door (align -> scan 3 atribut konsensus -> approach ->
 //             name) -> Beverage Area (snapshot -> drink ->
-//             posisi kiri/tengah/kanan -> interest) -> Living Room
+//             cek ketersediaan minuman -> interest) -> Living Room
 //             (scan -> search_chair -> offer_seat -> wait_sit -> clear_locks)
 //   Guest 2 : Entrance Door -> Beverage Area -> Living Room -> scan ->
 //             search_chair -> offer_seat -> wait_sit -> clear_locks -> reset_yaw
@@ -1038,10 +1038,9 @@ private:
     return table_drinks_snapshot_.size();
   }
 
-  std::string locateBeverageSide(const std::string & favorite_drink, bool & found_match)
+  bool isBeverageOnTable(const std::string & favorite_drink)
   {
     std::lock_guard<std::mutex> lock(vision_mutex_);
-    found_match = false;
     const std::string target_raw = normalize(favorite_drink);
     const std::string target = canonicalDrinkName(favorite_drink);
 
@@ -1049,104 +1048,25 @@ private:
       ? table_drinks_snapshot_
       : latest_drinks_;
 
-    std::vector<DetectedObject> drinks_list;
     for (const auto & item : raw_list) {
-      const std::string canon = canonicalDrinkName(item.name);
-      if (canon.empty()) continue;
+      const std::string d_canon = canonicalDrinkName(item.name);
+      if (d_canon.empty()) continue;
       if (item.has_3d && (item.x < 0.25 || item.x > 2.20)) continue;
-      bool exists = false;
-      for (auto & d : drinks_list) {
-        if (canonicalDrinkName(d.name) == canon) {
-          d = item;
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) drinks_list.push_back(item);
-    }
-
-    auto centerX = [](const DetectedObject & d) {
-      return static_cast<double>(d.bbox_x) + static_cast<double>(d.bbox_w) * 0.5;
-    };
-    std::sort(drinks_list.begin(), drinks_list.end(),
-      [&](const DetectedObject & a, const DetectedObject & b) {
-        return centerX(a) < centerX(b);
-      });
-
-    const double cam_w = (camera_width_ > 0) ? static_cast<double>(camera_width_) : 672.0;
-    const double cam_center = cam_w * 0.5;
-
-    auto isNearCamCenter = [&](const DetectedObject & d) -> bool {
-      if (d.has_3d) {
-        return std::abs(d.y) <= 0.12;
-      }
-      return std::abs(centerX(d) - cam_center) <= cam_w * 0.10;
-    };
-    auto isFarFromCamCenter = [&](const DetectedObject & d) -> bool {
-      if (d.has_3d) {
-        return std::abs(d.y) >= 0.18;
-      }
-      return std::abs(centerX(d) - cam_center) >= cam_w * 0.18;
-    };
-
-    auto sideByIndex = [&](size_t idx) -> std::string {
-      if (drinks_list.size() == 2) {
-        const size_t other = (idx == 0) ? 1 : 0;
-        if (isNearCamCenter(drinks_list[idx]) && isFarFromCamCenter(drinks_list[other])) {
-          return "center";
-        }
-        return (idx == 0) ? "left" : "right";
-      }
-      if (drinks_list.size() >= 3) {
-        if (idx == 0) return "left";
-        if (idx == drinks_list.size() - 1) return "right";
-
-        const double cx = centerX(drinks_list[idx]);
-        const double cx_min = centerX(drinks_list.front());
-        const double cx_max = centerX(drinks_list.back());
-        const double span = cx_max - cx_min;
-        const double cluster_center = (cx_min + cx_max) * 0.5;
-        const double ratio = (span > 1.0) ? ((cx - cx_min) / span) : 0.5;
-        const bool is_centered_in_cluster = (ratio >= 0.28 && ratio <= 0.72) &&
-                                            (std::abs(cx - cluster_center) <= span * 0.22);
-        const bool is_centered_in_camera = isNearCamCenter(drinks_list[idx]);
-        if (is_centered_in_cluster || is_centered_in_camera) {
-          return "center";
-        }
-        return (cx < cluster_center) ? "left" : "right";
-      }
-      if (drinks_list[idx].has_3d) {
-        if (drinks_list[idx].y < -0.10) return "left";
-        if (drinks_list[idx].y > 0.10) return "right";
-        return "center";
-      }
-      const double cx = centerX(drinks_list[idx]);
-      const double deadband = cam_w * 0.10;
-      if (cx < cam_center - deadband) return "left";
-      if (cx > cam_center + deadband) return "right";
-      return "center";
-    };
-
-    for (size_t i = 0; i < drinks_list.size(); ++i) {
-      const auto & drink = drinks_list[i];
-      const std::string d_raw = normalize(drink.name);
-      const std::string d_canon = canonicalDrinkName(drink.name);
+      const std::string d_raw = normalize(item.name);
       const bool match =
-        (!d_canon.empty() && !target.empty() && d_canon == target) ||
+        (!target.empty() && d_canon == target) ||
         (!d_raw.empty() && !target_raw.empty() &&
          (d_raw == target_raw || d_raw.find(target_raw) != std::string::npos ||
           target_raw.find(d_raw) != std::string::npos));
       if (match) {
-        found_match = true;
-        const std::string side = sideByIndex(i);
         RCLCPP_INFO(
           get_logger(),
-          "\033[1;32m[BEVERAGE]\033[0m Match '%s' on %s (rank %zu/%zu, cx=%.0f)",
-          drink.name.c_str(), side.c_str(), i + 1, drinks_list.size(), centerX(drink));
-        return side;
+          "\033[1;32m[BEVERAGE]\033[0m Match '%s' on the table",
+          item.name.c_str());
+        return true;
       }
     }
-    return "center";
+    return false;
   }
 
   /// Hanya menerima atribut yang lolos syarat konsensus (total >= kMinAttrSamples
@@ -2905,20 +2825,14 @@ private:
           has_arrival_drinks = drinks_detected_on_arrival_;
         }
         std::string report;
-        if (has_arrival_drinks) {
-          bool found_match = false;
-          const std::string side = locateBeverageSide(fav_drink, found_match);
-          if (found_match) {
-            report = "Your " + fav_drink + " is on the " + side + " of the table.";
-          } else {
-            report = "Sorry, " + fav_drink + " is not available on the table.";
-          }
+        if (has_arrival_drinks && isBeverageOnTable(fav_drink)) {
+          report = "Your " + fav_drink + " is on the table.";
         } else {
           report = "Sorry, " + fav_drink + " is not available on the table.";
         }
 
         speakAsync(report, [this]() {
-          transitionTo(ReceptionistState::ASK_INTEREST, "Beverage location announced; asking interest");
+          transitionTo(ReceptionistState::ASK_INTEREST, "Beverage availability announced; asking interest");
         });
         break;
       }
