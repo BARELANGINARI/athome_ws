@@ -116,7 +116,7 @@ vision:
   ros__parameters:
     face_model: "models/arcface_w600k_r50.onnx"
     face_threshold: 0.40
-    host_name: "Yesaya"        # Harus sama dengan receptionist_manager.host.name
+    host_name: "David"        # Harus sama dengan receptionist_manager.host.name
     host_photo: "models/host.jpg"
     host_shirt_color: ""       # Kosongkan agar tidak veto jika warna baju/pencahayaan berubah
     host_gender: ""

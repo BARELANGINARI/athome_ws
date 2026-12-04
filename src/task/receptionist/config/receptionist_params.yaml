@@ -51,7 +51,7 @@ receptionist_node:
     guest_approach_timeout_sec: 15.0       # Timeout dekati tamu
 
     # Face person settings
-    host_name: "Fahri"                     # Nama host utama
+    host_name: "David"                     # Nama host utama
     person_label_topic: "/vision/person_label" # Topik deteksi orang
     guest_1_name_topic: "/vision/guest_1_name" # Topik nama tamu1
     guest_2_name_topic: "/vision/guest_2_name" # Topik nama tamu2
@@ -82,9 +82,9 @@ receptionist_node:
 receptionist_manager:
   ros__parameters:
     host:
-      name: "Fahri"                        # Nama host utama
-      drink: "Teh Hijau"                   # Minuman favorit host
-      interest: "Robotics"                 # Minat hobi host
+      name: "David"                        # Nama host utama
+      drink: "Cola"                        # Minuman favorit host
+      interest: "Photography"              # Minat hobi host
       gender: "male"                       # Gender profil host
       shirt_color: "black"                 # Warna baju host
       pants_color: ""                      # Warna celana host (opsional)
@@ -224,7 +224,7 @@ vision:
     hat_conf: 0.60                     # Confidence threshold deteksi topi (hindari false positive rambut)
     debug_window: true                     # Tampilkan jendela preview
     mirror: false                          # Cermin tampilan preview
-    host_name: "Fahri"                     # Nama host utama
+    host_name: "David"                     # Nama host utama
     host_photo: "models/receptionist/host.jpg" # Foto wajah host
     host_shirt_color: ""                   # Warna baju host
     host_pants_color: ""                   # Warna celana host
