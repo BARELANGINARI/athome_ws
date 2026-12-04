@@ -789,6 +789,7 @@ private:
     double raw_bearing = 0.0;
     double rel_x = 0.0;
     double rel_y = 0.0;
+    std::string active_tracking_status;
 
     if (!candidates.empty()) {
       auto target_it = candidates.end();
@@ -953,10 +954,20 @@ private:
           last_operator_map_x_ = rx + raw_dist * std::cos(op_yaw);
           last_operator_map_y_ = ry + raw_dist * std::sin(op_yaw);
           has_last_operator_map_pose_ = true;
+          if (!has_session_op_start_map_) {
+            session_op_start_map_x_ = last_operator_map_x_;
+            session_op_start_map_y_ = last_operator_map_y_;
+            has_session_op_start_map_ = true;
+          } else {
+            const double op_disp = std::hypot(
+              last_operator_map_x_ - session_op_start_map_x_,
+              last_operator_map_y_ - session_op_start_map_y_);
+            if (op_disp > max_op_displacement_) {
+              max_op_displacement_ = op_disp;
+            }
+          }
         }
-        std_msgs::msg::String status_msg;
-        status_msg.data = "TRACKING_ZED";
-        follow_status_pub_->publish(status_msg);
+        active_tracking_status = "TRACKING_ZED";
       }
     }
 
@@ -1114,6 +1125,7 @@ private:
             twist.angular.z = current_cmd_wz_;
             cmd_vel_pub_->publish(twist);
 
+            in_stop_threshold_ = false;
             std_msgs::msg::String status_msg;
             status_msg.data = "AVOID_OBSTACLE_PEEKING";
             follow_status_pub_->publish(status_msg);
@@ -1193,9 +1205,18 @@ private:
           raw_bearing = std::atan2(rel_y, rel_x);
           last_seen_sec_ = now().seconds();
 
-          std_msgs::msg::String status_msg;
-          status_msg.data = "TRACKING_LIDAR_360";
-          follow_status_pub_->publish(status_msg);
+          if (has_map_tf && has_session_op_start_map_) {
+            const double op_yaw = ryaw + raw_bearing;
+            const double lid_op_x = rx + raw_dist * std::cos(op_yaw);
+            const double lid_op_y = ry + raw_dist * std::sin(op_yaw);
+            const double op_disp = std::hypot(
+              lid_op_x - session_op_start_map_x_,
+              lid_op_y - session_op_start_map_y_);
+            if (op_disp > max_op_displacement_) {
+              max_op_displacement_ = op_disp;
+            }
+          }
+          active_tracking_status = "TRACKING_LIDAR_360";
 
           RCLCPP_INFO_THROTTLE(
             get_logger(), *get_clock(), 1500,
@@ -1214,13 +1235,14 @@ private:
         if (kf_.is_initialized() && elapsed <= occlusion_timeout_) {
           person_matched = true;
           is_predicting = true;
+          if (elapsed >= 0.5) {
+            in_stop_threshold_ = false;
+          }
           rel_x = kf_.x();
           rel_y = kf_.y();
           raw_dist = std::hypot(rel_x, rel_y);
           raw_bearing = std::atan2(rel_y, rel_x);
-          std_msgs::msg::String status_msg;
-          status_msg.data = "PREDICTING";
-          follow_status_pub_->publish(status_msg);
+          active_tracking_status = "PREDICTING";
         } else if (has_locked_once_ && has_last_operator_map_pose_ && has_map_tf && elapsed <= seek_timeout) {
           // Blocker has cleared: slowly move to the operator's last known map coordinate
           is_seeking_last_map_ = true;
@@ -1230,19 +1252,21 @@ private:
           if (dist_to_last_map > stop_distance_) {
             person_matched = true;
             is_predicting = true;
+            in_stop_threshold_ = false;
             const double world_bearing = std::atan2(dy_map, dx_map);
             raw_bearing = normalize_angle(world_bearing - ryaw);
             raw_dist = dist_to_last_map;
             rel_x = raw_dist * std::cos(raw_bearing);
             rel_y = raw_dist * std::sin(raw_bearing);
-            std_msgs::msg::String status_msg;
-            status_msg.data = "SEEKING_LAST_MAP_POSE";
-            follow_status_pub_->publish(status_msg);
+            active_tracking_status = "SEEKING_LAST_MAP_POSE";
           }
         }
       }
 
       if (!person_matched) {
+        if (elapsed >= 0.5) {
+          in_stop_threshold_ = false;
+        }
         // Target lost beyond timeout or already at last map pose: decelerate and stop safely
         current_cmd_vx_ *= 0.70;
         current_cmd_vy_ *= 0.70;
@@ -1256,6 +1280,10 @@ private:
         coast_twist.linear.y = current_cmd_vy_;
         coast_twist.angular.z = current_cmd_wz_;
         cmd_vel_pub_->publish(coast_twist);
+
+        std_msgs::msg::String status_msg;
+        status_msg.data = "COASTING";
+        follow_status_pub_->publish(status_msg);
 
         if (elapsed > 2.0) {
           is_moving_ = false;
@@ -1333,12 +1361,22 @@ private:
       // Stationary: start forward if person distance exceeds start_distance (0.7m)
       if (direct_dist > start_distance_) {
         is_moving_ = true;
+        has_moved_once_ = true;
+        in_stop_threshold_ = false;
+      } else if (!is_predicting && direct_dist <= stop_distance_) {
+        in_stop_threshold_ = true;
       }
     } else {
       // Moving: continue until person distance < stop_distance (0.5m)
       if (direct_dist < stop_distance_) {
         is_moving_ = false;
+        if (!is_predicting) {
+          in_stop_threshold_ = true;
+        }
       }
+    }
+    if (direct_dist > start_distance_) {
+      in_stop_threshold_ = false;
     }
 
     double target_vx = 0.0;
@@ -1621,6 +1659,23 @@ private:
     // Kirim langsung ke base driver (/cmd_vel)
     cmd_vel_pub_->publish(twist);
 
+    // Publikasikan status following tunggal di akhir evaluasi gerak
+    const bool operator_walked = has_session_op_start_map_ ?
+      (max_op_displacement_ >= 0.80 && has_moved_once_) : has_moved_once_;
+    const bool linear_stopped =
+      (std::abs(current_cmd_vx_) == 0.0 && std::abs(current_cmd_vy_) == 0.0);
+
+    std_msgs::msg::String follow_status_msg;
+    if (!is_moving_ && in_stop_threshold_ && !is_predicting &&
+        operator_walked && linear_stopped)
+    {
+      follow_status_msg.data = "STOPPED_IN_THRESHOLD";
+    } else {
+      follow_status_msg.data =
+        active_tracking_status.empty() ? "TRACKING_ZED" : active_tracking_status;
+    }
+    follow_status_pub_->publish(follow_status_msg);
+
     // Print status debug teratur di terminal (2 Hz)
     RCLCPP_INFO_THROTTLE(
       get_logger(), *get_clock(), 500,
@@ -1671,6 +1726,12 @@ private:
     is_following_ = true;
     is_nav_active_ = false;
     is_moving_ = false;
+    has_moved_once_ = false;
+    in_stop_threshold_ = false;
+    has_session_op_start_map_ = false;
+    session_op_start_map_x_ = 0.0;
+    session_op_start_map_y_ = 0.0;
+    max_op_displacement_ = 0.0;
     current_cmd_vx_ = 0.0;
     current_cmd_vy_ = 0.0;
     current_cmd_wz_ = 0.0;
@@ -1688,8 +1749,14 @@ private:
   {
     is_following_ = false;
     is_homing_active_ = false;
-    is_nav_active_ = false;
+    is_nav_active_ = false; 
     is_moving_ = false;
+    has_moved_once_ = false;
+    in_stop_threshold_ = false;
+    has_session_op_start_map_ = false; 
+    session_op_start_map_x_ = 0.0;
+    session_op_start_map_y_ = 0.0;
+    max_op_displacement_ = 0.0;
     is_peeking_avoidance_ = false;
     current_cmd_vx_ = 0.0;
     current_cmd_vy_ = 0.0;
@@ -1765,6 +1832,7 @@ private:
       has_last_filter_time_ = false;
       locked_person_id_ = -1;
       is_moving_ = false;
+      in_stop_threshold_ = false;
       current_cmd_vx_ = 0.0;
       current_cmd_vy_ = 0.0;
       current_cmd_wz_ = 0.0;
@@ -5034,6 +5102,12 @@ private:
   std::atomic<bool> is_following_{false};
   std::atomic<bool> is_nav_active_{false};
   bool is_moving_{false};
+  bool has_moved_once_{false};
+  bool in_stop_threshold_{false};
+  bool has_session_op_start_map_{false};
+  double session_op_start_map_x_{0.0};
+  double session_op_start_map_y_{0.0};
+  double max_op_displacement_{0.0};
   double current_cmd_vx_{0.0};
   double current_cmd_vy_{0.0};
   double current_cmd_wz_{0.0};

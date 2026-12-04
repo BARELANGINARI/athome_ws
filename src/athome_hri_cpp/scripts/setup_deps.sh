@@ -50,7 +50,7 @@ else
   echo "Already exists: ${WHISPER_MODEL_FILE}"
 fi
 
-echo "=== [4/4] Downloading Silero VAD v5 ONNX model ==="
+echo "=== [4/5] Downloading Silero VAD v5 ONNX model ==="
 SILERO_FILE="${MODELS_DIR}/silero_vad.onnx"
 if [ ! -f "${SILERO_FILE}" ]; then
   curl -L --progress-bar \
@@ -58,6 +58,25 @@ if [ ! -f "${SILERO_FILE}" ]; then
     -o "${SILERO_FILE}"
 else
   echo "Already exists: ${SILERO_FILE}"
+fi
+
+echo "=== [5/5] Downloading YAMNet ONNX doorbell model & class map ==="
+YAMNET_FILE="${MODELS_DIR}/yamnet.onnx"
+if [ ! -f "${YAMNET_FILE}" ]; then
+  curl -L --progress-bar \
+    "https://huggingface.co/audiomagic/yamnet-onnx/resolve/main/yamnet.onnx" \
+    -o "${YAMNET_FILE}"
+else
+  echo "Already exists: ${YAMNET_FILE}"
+fi
+
+YAMNET_CSV_FILE="${MODELS_DIR}/yamnet_class_map.csv"
+if [ ! -f "${YAMNET_CSV_FILE}" ]; then
+  curl -L --progress-bar \
+    "https://raw.githubusercontent.com/tensorflow/models/master/research/audioset/yamnet/yamnet_class_map.csv" \
+    -o "${YAMNET_CSV_FILE}"
+else
+  echo "Already exists: ${YAMNET_CSV_FILE}"
 fi
 
 echo ""

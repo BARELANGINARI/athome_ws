@@ -179,7 +179,8 @@ public:
     tts_min_timeout_sec_ = requireYamlParameter<double>("tts_min_timeout_sec");
     tts_sec_per_word_ = requireYamlParameter<double>("tts_sec_per_word");
     tts_timeout_margin_sec_ = requireYamlParameter<double>("tts_timeout_margin_sec");
-    follow_prompt_interval_sec_ = requireYamlParameter<double>("follow_prompt_interval_sec");
+    arrived_stop_duration_sec_ = declare_parameter<double>("arrived_stop_duration_sec", 3.0);
+    arrival_confirm_timeout_sec_ = declare_parameter<double>("arrival_confirm_timeout_sec", 6.0);
     lifter_move_wait_sec_ = requireYamlParameter<double>("lifter_move_wait_sec");
     tts_timeout_sec_ = tts_min_timeout_sec_;
 
@@ -219,7 +220,8 @@ private:
   double tts_min_timeout_sec_{0.0};
   double tts_sec_per_word_{0.0};
   double tts_timeout_margin_sec_{0.0};
-  double follow_prompt_interval_sec_{0.0};
+  double arrived_stop_duration_sec_{3.0};
+  double arrival_confirm_timeout_sec_{6.0};
   double lifter_move_wait_sec_{0.0};
   // ----------------------------------------------------------------------------
   // Status Variabel Atomic & Waktu
@@ -233,7 +235,6 @@ private:
   std::atomic<bool> lifter_state_received_{false};
   std::atomic<uint8_t> lifter_state_{255};
   std::atomic<bool> follow_requested_{false};
-  std::atomic<bool> arrived_requested_{false};
   std::atomic<bool> emergency_stop_requested_{false};
   std::atomic<bool> operator_seen_{false};
   std::atomic<bool> bag_seen_{false};
@@ -271,9 +272,14 @@ private:
   bool gesture_confirmed_{false};
   int homing_retry_count_{0};
 
-  int follow_prompt_count_{0};
-  bool follow_walk_slowly_spoken_{false};
-  rclcpp::Time follow_prompt_next_time_{0, 0, RCL_ROS_TIME};
+  std::atomic<bool> follow_walk_slowly_spoken_{false};
+  std::atomic<bool> awaiting_arrival_confirm_{false};
+  std::atomic<bool> arrival_confirmed_yes_{false};
+  bool operator_stopped_in_threshold_{false};
+  rclcpp::Time operator_stopped_since_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time last_stopped_status_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time arrival_confirm_deadline_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time arrival_confirm_cooldown_until_{0, 0, RCL_ROS_TIME};
 
   // ----------------------------------------------------------------------------
   // Node Interfaces (Pub, Sub, Clients)
@@ -371,13 +377,20 @@ private:
     recovery_prompt_sent_ = false;
 
     // Reset flag penting saat berpindah ke state tertentu
+    awaiting_arrival_confirm_ = false;
+    arrival_confirmed_yes_ = false;
     if (next_state == TaskState::FOLLOW_OPERATOR) {
-      arrived_requested_ = false;
       tracker_lost_ = false;
-      follow_prompt_count_ = 0;
       follow_walk_slowly_spoken_ = false;
-      follow_prompt_next_time_ =
-        now() + rclcpp::Duration::from_seconds(follow_prompt_interval_sec_);
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      operator_stopped_in_threshold_ = false;
+      arrival_confirm_deadline_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      arrival_confirm_cooldown_until_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+    } else {
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      operator_stopped_in_threshold_ = false;
+      arrival_confirm_deadline_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      arrival_confirm_cooldown_until_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
     }
     if (next_state == TaskState::CHECK_OPERATOR_PRESENCE) {
       last_operator_warn_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
@@ -616,22 +629,24 @@ private:
     return corpus;
   }
 
-  static const std::vector<std::string> & getArrivedCorpus()
-  {
-    static const std::vector<std::string> corpus = {
-      "arrived at the location", "we have arrived", "this is the location",
-      "reached the car", "arrived at the car", "stop here we arrived",
-      "i have arrived", "we are here", "here is the car", "arrived",
-    };
-    return corpus;
-  }
-
   static const std::vector<std::string> & getStopCorpus()
   {
     static const std::vector<std::string> corpus = {
       "stop", "stopping", "stop now", "stop please", "stop following",
       "emergency stop", "berhenti", "berhenti dulu"
     };
+    return corpus;
+  }
+
+  static const std::vector<std::string> & getYesCorpus()
+  {
+    static const std::vector<std::string> & corpus = []() -> const std::vector<std::string> & {
+      static const std::vector<std::string> list = {
+        "yes", "yeah", "yep", "yup", "ya", "correct", "right",
+        "yes we arrived", "yes we are here", "yes this is the location"
+      };
+      return list;
+    }();
     return corpus;
   }
 
@@ -676,18 +691,10 @@ private:
       return;
     }
 
-    // 2. Perintah Arrived & Emergency Stop di state FOLLOW_OPERATOR
+    // 2. Konfirmasi tiba & Emergency Stop di state FOLLOW_OPERATOR
     if (current_state == TaskState::FOLLOW_OPERATOR) {
-      if (matchIntent(command, "ARRIVED", getArrivedCorpus())) {
-        // Abaikan perintah arrived jika masih dalam masa jeda awal follow
-        if ((now() - state_enter_time_).seconds() < arrived_grace_period_sec_) {
-          RCLCPP_WARN(
-            get_logger(),
-            "[NLU IGNORED] Perintah ARRIVED diabaikan: masa tunggu follow aktif (< %.1f s).",
-            arrived_grace_period_sec_);
-          return;
-        }
-        arrived_requested_ = true;
+      if (awaiting_arrival_confirm_.load() && matchIntent(command, "YES", getYesCorpus())) {
+        arrival_confirmed_yes_ = true;
         return;
       }
       if (matchIntent(command, "STOP", getStopCorpus())) {
@@ -716,15 +723,57 @@ private:
   void onFollowStatus(const std_msgs::msg::String::SharedPtr message)
   {
     if (!message) return;
-    if (message->data == "TRACKING" || message->data == "PREDICTING" ||
-        message->data == "TRACKING_LIDAR_360" || message->data == "AVOID_OBSTACLE_PEEKING")
+    const auto current_time = now();
+    const std::string & status = message->data;
+
+    if (status == "STOPPED_IN_THRESHOLD") {
+      tracker_lost_ = false;
+      operator_seen_ = true;
+      last_operator_seen_time_ = current_time;
+      if (state_.load() == TaskState::FOLLOW_OPERATOR &&
+          follow_walk_slowly_spoken_.load() && !speaking_.load() &&
+          !awaiting_arrival_confirm_.load())
+      {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        if (!operator_stopped_in_threshold_) {
+          operator_stopped_in_threshold_ = true;
+          operator_stopped_since_time_ = current_time;
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;36m[FOLLOW]\033[0m Operator dalam threshold berhenti, menghitung durasi berhenti (target: %.1f s)...",
+            arrived_stop_duration_sec_);
+        }
+        last_stopped_status_time_ = current_time;
+      }
+    } else if (status == "PREDICTING") {
+      tracker_lost_ = false;
+      operator_seen_ = true;
+      last_operator_seen_time_ = current_time;
+    } else if (status == "COASTING") {
+      // Toleransi flicker singkat; freshness > 0.5 s dicek di fsmTick()
+    } else if (status == "TRACKING_ZED" || status == "TRACKING" ||
+               status == "TRACKING_LIDAR_360" || status == "AVOID_OBSTACLE_PEEKING" ||
+               status == "SEEKING_LAST_MAP_POSE")
     {
       tracker_lost_ = false;
       operator_seen_ = true;
-      last_operator_seen_time_ = now();
-    } else if (message->data == "LOST") {
+      last_operator_seen_time_ = current_time;
+      {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        operator_stopped_in_threshold_ = false;
+      }
+      if (awaiting_arrival_confirm_.exchange(false)) {
+        RCLCPP_INFO(
+          get_logger(),
+          "\033[1;36m[FOLLOW]\033[0m Operator kembali bergerak; tetap melanjutkan FOLLOW_OPERATOR.");
+      }
+    } else if (status == "LOST") {
       tracker_lost_ = true;
       operator_seen_ = false;
+      awaiting_arrival_confirm_ = false;
+      arrival_confirmed_yes_ = false;
+      std::lock_guard<std::mutex> lock(data_mutex_);
+      operator_stopped_in_threshold_ = false;
     }
   }
 
@@ -1096,34 +1145,21 @@ private:
         break;
 
       // ------------------------------------------------------------------------
-      // State 3: FOLLOW_OPERATOR - Mengikuti operator sambil mengingatkan perintah tiba
-      // (Grace period: abaikan perintah tiba di awal agar tidak salah transisi)
+      // State 3: FOLLOW_OPERATOR - Mengikuti operator; tanyakan konfirmasi
+      // "Is we arrive?" jika berhenti di threshold selama arrived_stop_duration_sec_
       // ------------------------------------------------------------------------
-      case TaskState::FOLLOW_OPERATOR:
-        if (!follow_walk_slowly_spoken_ && !speaking_.load()) {
+      case TaskState::FOLLOW_OPERATOR: {
+        if (!follow_walk_slowly_spoken_.load() && !speaking_.load()) {
           follow_walk_slowly_spoken_ = true;
           speakAsync("Please walk slowly so that I can follow you from behind.");
           break;
         }
-        // Ingatkan operator maksimal 3 kali dengan jeda follow_prompt_interval_sec_ setelah TTS selesai
-        if (follow_prompt_count_ < 3 && !speaking_.load() && now() >= follow_prompt_next_time_) {
-          ++follow_prompt_count_;
-          speakAsync(
-            "Please say this is the location if you already in the location.",
-            [this]() {
-              if (follow_prompt_count_ < 3 && state_.load() == TaskState::FOLLOW_OPERATOR)
-              {
-                follow_prompt_next_time_ = now() + rclcpp::Duration::from_seconds(
-                  follow_prompt_interval_sec_
-                );
-              }
-            }
-          );
-          break;
-        }
-        if ((now() - state_enter_time_).seconds() > arrived_grace_period_sec_ &&
-            arrived_requested_.exchange(false))
-        {
+
+        if (arrival_confirmed_yes_.exchange(false)) {
+          awaiting_arrival_confirm_ = false;
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[FOLLOW]\033[0m Operator mengonfirmasi tiba ('yes') -> ARRIVED.");
           busy_ = true;
           stopFollowing([this](bool success) {
             if (!success) {
@@ -1131,11 +1167,61 @@ private:
               busy_ = false;
               return;
             }
-            transitionTo(TaskState::ARRIVED, "Arrival command");
+            transitionTo(TaskState::ARRIVED, "Operator confirmed arrival (yes)");
             busy_ = false;
+          });
+          break;
+        }
+
+        if (awaiting_arrival_confirm_.load()) {
+          bool timed_out = false;
+          {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            if (now() >= arrival_confirm_deadline_) {
+              awaiting_arrival_confirm_ = false;
+              operator_stopped_in_threshold_ = false;
+              arrival_confirm_cooldown_until_ = now() + rclcpp::Duration::from_seconds(5.0);
+              timed_out = true;
+            }
+          }
+          if (timed_out) {
+            RCLCPP_INFO(
+              get_logger(),
+              "\033[1;33m[FOLLOW]\033[0m Tidak ada jawaban konfirmasi tiba; tetap melanjutkan FOLLOW_OPERATOR.");
+          }
+          break;
+        }
+
+        bool ask_arrival_confirm = false;
+        if ((now() - state_enter_time_).seconds() > arrived_grace_period_sec_) {
+          std::lock_guard<std::mutex> lock(data_mutex_);
+          if (now() >= arrival_confirm_cooldown_until_ && operator_stopped_in_threshold_) {
+            if ((now() - last_stopped_status_time_).seconds() > 0.5) {
+              operator_stopped_in_threshold_ = false;
+            } else if ((now() - operator_stopped_since_time_).seconds() >= arrived_stop_duration_sec_) {
+              operator_stopped_in_threshold_ = false;
+              ask_arrival_confirm = true;
+            }
+          }
+        }
+
+        if (ask_arrival_confirm) {
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;36m[FOLLOW]\033[0m Operator berhenti di threshold selama %.1f s -> menanyakan konfirmasi ('Is we arrive?').",
+            arrived_stop_duration_sec_);
+          arrival_confirmed_yes_ = false;
+          speakAsync("Is we arrive?", [this]() {
+            if (state_.load() == TaskState::FOLLOW_OPERATOR) {
+              std::lock_guard<std::mutex> lock(data_mutex_);
+              arrival_confirm_deadline_ =
+                now() + rclcpp::Duration::from_seconds(arrival_confirm_timeout_sec_);
+              awaiting_arrival_confirm_ = true;
+            }
           });
         }
         break;
+      }
 
       // ------------------------------------------------------------------------
       // State 4: ARRIVED - Langsung panggil /task/step_back setelah tiba
@@ -1316,7 +1402,7 @@ private:
         auto onPartDone = [this, sync]() {
           if (sync->remaining.fetch_sub(1) == 1) {
             busy_ = false;
-            bool ok = false;
+            bool ok = false; 
             std::string msg;
             {
               std::lock_guard<std::mutex> lk(sync->mtx);

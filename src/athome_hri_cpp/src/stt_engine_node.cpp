@@ -23,6 +23,7 @@
 #include "athome_hri_cpp/audio_enhancer.hpp"
 #include "athome_hri_cpp/neural_vad.hpp"
 #include "athome_hri_cpp/whisper_asr.hpp"
+#include "athome_hri_cpp/yamnet_bell_detector.hpp"
 
 namespace athome_hri_cpp
 {
@@ -219,8 +220,41 @@ public:
 
     transcript_pub_ = create_publisher<std_msgs::msg::String>("/hri/stt_transcript", 10);
     stt_event_pub_ = create_publisher<std_msgs::msg::String>("/hri/stt_events", 20);
+    doorbell_pub_ = create_publisher<std_msgs::msg::String>("/hri/doorbell_detected", 10);
     audio_telemetry_pub_ =
       create_publisher<std_msgs::msg::Float32MultiArray>("/hri/audio_telemetry", 10);
+
+    // 5b. Initialize YAMNet ONNX Doorbell Detector (CPU, 1 thread)
+    YamnetBellConfig bell_cfg;
+    bell_cfg.enabled = declare_parameter<bool>("yamnet_bell_enabled", true);
+    bell_cfg.model_path = resolveModelPath(
+      declare_parameter<std::string>("yamnet_model_path", "models/yamnet.onnx"));
+    bell_cfg.class_map_path = resolveModelPath(
+      declare_parameter<std::string>("yamnet_class_map_path", "models/yamnet_class_map.csv"));
+    bell_cfg.sample_rate = sample_rate;
+    bell_cfg.threshold =
+      static_cast<float>(declare_parameter<double>("yamnet_bell_threshold", 0.30));
+    bell_cfg.cooldown_sec = declare_parameter<double>("yamnet_bell_cooldown_sec", 3.0);
+
+    bell_detector_ = std::make_unique<YamnetBellDetector>(
+      bell_cfg,
+      [this](const BellDetection & det) {
+        if (doorbell_pub_) {
+          std_msgs::msg::String msg;
+          msg.data = det.class_name + ":" + std::to_string(det.score);
+          doorbell_pub_->publish(msg);
+        }
+        RCLCPP_INFO(
+          get_logger(),
+          "%s\n  [DOORBELL] Detected \"%s\" (class=%d, score=%.3f)",
+          task_header_.c_str(), det.class_name.c_str(), det.class_index, det.score);
+      });
+    RCLCPP_INFO(
+      get_logger(), "%s\n  YAMNet Bell: %s",
+      task_header_.c_str(),
+      bell_detector_->isReady()
+        ? ("Ready (" + bell_detector_->inputFormatSummary() + ")").c_str()
+        : ("Disabled (" + bell_detector_->inputFormatSummary() + ")").c_str());
     tts_say_sub_ = create_subscription<std_msgs::msg::String>(
       "/hri/tts_say", 10,
       std::bind(&SttEngineCppNode::onTtsSay, this, std::placeholders::_1));
@@ -265,6 +299,7 @@ public:
     if (capture_) {
       capture_->stop();
     }
+    bell_detector_.reset();
     asr_running_.store(false);
     asr_cv_.notify_all();
     if (asr_thread_.joinable()) {
@@ -493,6 +528,12 @@ private:
 
   void onVadMetrics(const VadFrameMetrics & m)
   {
+    if (bell_detector_ && bell_detector_->isReady() &&
+        !m.is_paused && m.samples != nullptr && m.num_samples > 0)
+    {
+      bell_detector_->pushSamples(m.samples, m.num_samples);
+    }
+
     if (audio_telemetry_pub_ && audio_telemetry_pub_->get_subscription_count() > 0 &&
         m.samples != nullptr && m.num_samples > 0)
     {
@@ -562,6 +603,7 @@ private:
     bool enhancer_dirty = false;
     bool nvad_dirty = false;
     bool asr_dirty = false;
+    bool bell_dirty = false;
 
     std::string backend = get_parameter("stt_denoiser_backend").as_string();
     std::string df_model = resolveModelPath(get_parameter("stt_deepfilter_model_path").as_string());
@@ -588,6 +630,10 @@ private:
     int dedup_n = static_cast<int>(get_parameter("stt_dedup_max_ngram").as_int());
     int min_chars = static_cast<int>(get_parameter("stt_min_transcript_chars").as_int());
     auto bl = get_parameter("stt_hallucination_blacklist").as_string_array();
+
+    bool bell_enabled = get_parameter("yamnet_bell_enabled").as_bool();
+    float bell_thr = static_cast<float>(get_parameter("yamnet_bell_threshold").as_double());
+    double bell_cd = get_parameter("yamnet_bell_cooldown_sec").as_double();
 
     for (const auto & p : params) {
       const auto & n = p.get_name();
@@ -663,7 +709,17 @@ private:
         bl = p.as_string_array(); asr_dirty = true;
       } else if (n == "tts_post_mute_sec") {
         tts_post_mute_sec_.store(std::max(0.0, p.as_double()));
+      } else if (n == "yamnet_bell_enabled") {
+        bell_enabled = p.as_bool(); bell_dirty = true;
+      } else if (n == "yamnet_bell_threshold") {
+        bell_thr = static_cast<float>(p.as_double()); bell_dirty = true;
+      } else if (n == "yamnet_bell_cooldown_sec") {
+        bell_cd = p.as_double(); bell_dirty = true;
       }
+    }
+
+    if (bell_dirty && bell_detector_) {
+      bell_detector_->updateRuntimeConfig(bell_enabled, bell_thr, bell_cd);
     }
 
     if (vad_dirty && capture_) {
@@ -732,6 +788,7 @@ private:
   VadConfig vad_config_;
   std::unique_ptr<AudioEnhancer> enhancer_;
   std::unique_ptr<SileroNeuralVad> neural_vad_;
+  std::unique_ptr<YamnetBellDetector> bell_detector_;
   std::unique_ptr<WhisperAsr> asr_;
   std::unique_ptr<AudioCapture> capture_;
 
@@ -746,6 +803,7 @@ private:
 
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr transcript_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr stt_event_pub_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr doorbell_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32MultiArray>::SharedPtr audio_telemetry_pub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr tts_say_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr tts_done_sub_;

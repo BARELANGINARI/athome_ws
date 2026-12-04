@@ -20,7 +20,7 @@ ros2 launch receptionist receptionist.launch.py hri:=true
 
 ### Service
 ros2 service call /receptionist/go_to_door std_srvs/srv/Trigger {}
-ros2 service call /receptionist/go_beverage_area std_srvs/srv/Trigger {}
+ros2 service call /receptionist/go_to_beverage_area std_srvs/srv/Trigger {}
 ros2 service call /receptionist/go_to_living_room std_srvs/srv/Trigger {}
 ros2 service call /search_chair std_srvs/srv/Trigger {}
 

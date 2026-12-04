@@ -5,14 +5,13 @@
 //
 // Alur Strategi (< 6:00 menit, tanpa dynamic gaze & tanpa buka pintu):
 //   Guest 1 : Entrance Door (align -> scan 3 atribut konsensus -> approach ->
-//             name & interest + confirm) -> Beverage Area (snapshot -> drink +
-//             confirm -> posisi kiri/tengah/kanan) -> Living Room (scan ->
-//             search_chair -> offer_seat -> wait_sit -> clear_locks)
-//   Guest 2 : Entrance Door -> Beverage Area -> ucapkan deskripsi visual Guest 1
-//             -> Living Room -> scan -> search_chair -> offer_seat -> wait_sit
-//             -> clear_locks -> reset_yaw -> RESCAN (antisipasi switching places)
-//             -> INTRODUCE_G1_TO_G2 -> INTRODUCE_G2_TO_G1 -> EVALUATE_SIMILARITY
-//             -> clear_locks -> FINISH_TASK
+//             name + confirm) -> Beverage Area (snapshot -> drink + confirm ->
+//             posisi kiri/tengah/kanan -> interest + confirm) -> Living Room
+//             (scan -> search_chair -> offer_seat -> wait_sit -> clear_locks)
+//   Guest 2 : Entrance Door -> Beverage Area -> Living Room -> scan ->
+//             search_chair -> offer_seat -> wait_sit -> clear_locks -> reset_yaw
+//             -> RESCAN (antisipasi switching places) -> INTRODUCE_G1_TO_G2
+//             -> INTRODUCE_G2_TO_G1 -> EVALUATE_SIMILARITY -> clear_locks -> FINISH_TASK
 // ==============================================================================
 
 #include <algorithm>
@@ -43,6 +42,7 @@ using namespace std::chrono_literals;
 enum class ReceptionistState {
   INIT,
   // Phase 1 — Entrance Door
+  WAIT_DOORBELL,
   NAV_TO_DOOR,
   WAIT_GUEST,
   ALIGN_GUEST,
@@ -50,10 +50,8 @@ enum class ReceptionistState {
   APPROACH_GUEST,
   ASK_NAME,
   WAIT_NAME,
-  ASK_INTEREST,
-  WAIT_INTEREST,
-  CONFIRM_GUEST_INFO,
-  WAIT_CONFIRM_GUEST_INFO,
+  CONFIRM_NAME,
+  WAIT_CONFIRM_NAME,
   // Phase 2 — Beverage Area
   NAV_TO_BEVERAGE,
   ASK_DRINK,
@@ -61,6 +59,10 @@ enum class ReceptionistState {
   CONFIRM_DRINK,
   WAIT_CONFIRM_DRINK,
   CHECK_BEVERAGE,
+  ASK_INTEREST,
+  WAIT_INTEREST,
+  CONFIRM_INTEREST,
+  WAIT_CONFIRM_INTEREST,
   // Phase 3 — Living Room & Seat Offering
   NAV_TO_LIVING_ROOM,
   SEARCH_CHAIR,
@@ -83,6 +85,7 @@ static std::string stateToString(ReceptionistState state)
 {
   switch (state) {
     case ReceptionistState::INIT:                    return "INIT";
+    case ReceptionistState::WAIT_DOORBELL:           return "WAIT_DOORBELL";
     case ReceptionistState::NAV_TO_DOOR:             return "NAV_TO_DOOR";
     case ReceptionistState::WAIT_GUEST:              return "WAIT_GUEST";
     case ReceptionistState::ALIGN_GUEST:             return "ALIGN_GUEST";
@@ -90,16 +93,18 @@ static std::string stateToString(ReceptionistState state)
     case ReceptionistState::APPROACH_GUEST:          return "APPROACH_GUEST";
     case ReceptionistState::ASK_NAME:                return "ASK_NAME";
     case ReceptionistState::WAIT_NAME:               return "WAIT_NAME";
-    case ReceptionistState::ASK_INTEREST:            return "ASK_INTEREST";
-    case ReceptionistState::WAIT_INTEREST:           return "WAIT_INTEREST";
-    case ReceptionistState::CONFIRM_GUEST_INFO:      return "CONFIRM_GUEST_INFO";
-    case ReceptionistState::WAIT_CONFIRM_GUEST_INFO: return "WAIT_CONFIRM_GUEST_INFO";
+    case ReceptionistState::CONFIRM_NAME:            return "CONFIRM_NAME";
+    case ReceptionistState::WAIT_CONFIRM_NAME:       return "WAIT_CONFIRM_NAME";
     case ReceptionistState::NAV_TO_BEVERAGE:         return "NAV_TO_BEVERAGE";
     case ReceptionistState::ASK_DRINK:               return "ASK_DRINK";
     case ReceptionistState::WAIT_DRINK:              return "WAIT_DRINK";
     case ReceptionistState::CONFIRM_DRINK:           return "CONFIRM_DRINK";
     case ReceptionistState::WAIT_CONFIRM_DRINK:      return "WAIT_CONFIRM_DRINK";
     case ReceptionistState::CHECK_BEVERAGE:          return "CHECK_BEVERAGE";
+    case ReceptionistState::ASK_INTEREST:            return "ASK_INTEREST";
+    case ReceptionistState::WAIT_INTEREST:           return "WAIT_INTEREST";
+    case ReceptionistState::CONFIRM_INTEREST:        return "CONFIRM_INTEREST";
+    case ReceptionistState::WAIT_CONFIRM_INTEREST:   return "WAIT_CONFIRM_INTEREST";
     case ReceptionistState::NAV_TO_LIVING_ROOM:      return "NAV_TO_LIVING_ROOM";
     case ReceptionistState::SEARCH_CHAIR:            return "SEARCH_CHAIR";
     case ReceptionistState::OFFER_SEAT:              return "OFFER_SEAT";
@@ -202,7 +207,6 @@ public:
     global_timeout_sec_ = requireYamlParameter<double>("global_timeout_sec");
     nav_service_timeout_sec_ = requireYamlParameter<double>("nav_service_timeout_sec");
     dialog_reprompt_sec_ = requireYamlParameter<double>("dialog_reprompt_sec");
-    wait_guest_prompt_sec_ = requireYamlParameter<double>("wait_guest_prompt_sec");
     vision_initial_settle_sec_ = requireYamlParameter<double>("vision_initial_settle_sec");
     min_sit_wait_sec_ = requireYamlParameter<double>("min_sit_wait_sec");
     person_freshness_sec_ = requireYamlParameter<double>("person_freshness_sec");
@@ -210,6 +214,8 @@ public:
     tts_sec_per_word_ = requireYamlParameter<double>("tts_sec_per_word");
     tts_timeout_margin_sec_ = requireYamlParameter<double>("tts_timeout_margin_sec");
     nav_retry_cooldown_sec_ = requireYamlParameter<double>("nav_retry_cooldown_sec");
+    no_bell_mode_ = static_cast<int>(declare_parameter<int64_t>("no_bell_mode", 1));
+    bell_timeout_sec_ = declare_parameter<double>("bell_timeout_sec", 30.0);
     tts_timeout_sec_ = tts_min_timeout_sec_;
 
     auto loadSortNormList = [this](const std::string & param_name) {
@@ -249,6 +255,11 @@ public:
     stt_sub_ = create_subscription<std_msgs::msg::String>(
       "/hri/stt_transcript", 10,
       std::bind(&ReceptionistTaskNode::onTranscript, this, std::placeholders::_1),
+      sub_opts);
+
+    doorbell_sub_ = create_subscription<std_msgs::msg::String>(
+      "/hri/doorbell_detected", 10,
+      std::bind(&ReceptionistTaskNode::onDoorbellDetected, this, std::placeholders::_1),
       sub_opts);
 
     // Subscribers Vision
@@ -318,19 +329,19 @@ public:
 
     task_start_time_ = now();
     state_enter_time_ = now();
-    last_wait_prompt_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
 
     guests_.clear();
     initCurrentGuest(1);
 
     RCLCPP_INFO(get_logger(),
-      "\033[1;32m[RECEPTIONIST]\033[0m Task Manager started (Host: %s, Drink: %s, Interest: %s)",
-      host_.name.c_str(), host_.drink.c_str(), host_.interest.c_str());
+      "\033[1;32m[RECEPTIONIST]\033[0m Task Manager started (Host: %s, Drink: %s, Interest: %s, BellMode: %s)",
+      host_.name.c_str(), host_.drink.c_str(), host_.interest.c_str(),
+      (no_bell_mode_ == 0) ? "0 (WITH_BELL)" : "1 (NO_BELL)");
   }
 
 private:
-  // Ambang konsensus atribut visual yang lebih longgar agar pengenalan atribut lebih mudah
-  static constexpr int kMinAttrSamples = 1;
+  // Ambang konsensus atribut visual agar hanya atribut stabil yang lolos
+  static constexpr int kMinAttrSamples = 3;
   static constexpr double kMinAttrConsensusRatio = 0.35;
 
   template<typename T>
@@ -353,7 +364,6 @@ private:
   double global_timeout_sec_{0.0};
   double nav_service_timeout_sec_{50.0};
   double dialog_reprompt_sec_{0.0};
-  double wait_guest_prompt_sec_{0.0};
   double vision_initial_settle_sec_{0.0};
   double min_sit_wait_sec_{0.0};
   double person_freshness_sec_{0.0};
@@ -361,6 +371,8 @@ private:
   double tts_sec_per_word_{0.0};
   double tts_timeout_margin_sec_{0.0};
   double nav_retry_cooldown_sec_{0.0};
+  int no_bell_mode_{1};                  // 1 = tanpa bel (alur biasa), 0 = dengan bel (YAMNet ONNX)
+  double bell_timeout_sec_{30.0};
 
   // State & Profile Store
   struct CallbackScope {
@@ -379,6 +391,8 @@ private:
   std::atomic<int> in_callback_depth_{0};
   std::atomic<bool> person_seen_{false};
   std::atomic<bool> standing_guest_seen_{false};
+  std::atomic<bool> nav_door_wait_person_active_{false};
+  std::atomic<bool> doorbell_detected_{false};
   std::atomic<int> nearest_person_id_{-1};
 
   std::mutex guest_mutex_;
@@ -395,7 +409,6 @@ private:
   std::vector<std::string> known_interests_;
   ReceptionistState after_return_living_room_state_{ReceptionistState::SEARCH_CHAIR};
   bool return_yaw_only_{false};
-  bool g1_desc_announced_{false};
   bool look_camera_g1_announced_{false};
   bool look_camera_g2_announced_{false};
 
@@ -435,12 +448,17 @@ private:
   std::string last_utterance_;
   rclcpp::Time last_utterance_time_{0, 0, RCL_ROS_TIME};
 
+  // Doorbell Detection Data
+  std::mutex bell_mutex_;
+  std::string doorbell_last_label_;
+
   // Timing & Watchdogs
   rclcpp::Time task_start_time_;
   rclcpp::Time state_enter_time_;
-  rclcpp::Time last_wait_prompt_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_person_seen_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_standing_guest_seen_time_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time nav_door_person_since_{0, 0, RCL_ROS_TIME};
+  rclcpp::Time nav_door_person_last_rx_{0, 0, RCL_ROS_TIME};
   rclcpp::Time tts_cooldown_until_{0, 0, RCL_ROS_TIME};
   rclcpp::Time tts_started_time_{0, 0, RCL_ROS_TIME};
   rclcpp::Time last_nav_fail_time_{0, 0, RCL_ROS_TIME};
@@ -471,6 +489,7 @@ private:
 
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr tts_done_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr stt_sub_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr doorbell_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr person_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr drink_sub_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr object_sub_;
@@ -512,7 +531,8 @@ private:
   {
     const ReceptionistState current = state_.load();
     return current != ReceptionistState::INIT &&
-           current != ReceptionistState::NAV_TO_DOOR &&
+           current != ReceptionistState::WAIT_DOORBELL &&
+           (current != ReceptionistState::NAV_TO_DOOR || nav_door_wait_person_active_.load()) &&
            current != ReceptionistState::NAV_TO_BEVERAGE &&
            current != ReceptionistState::NAV_TO_LIVING_ROOM &&
            current != ReceptionistState::RETURN_TO_LIVING_ROOM &&
@@ -558,20 +578,23 @@ private:
       case ReceptionistState::ALIGN_GUEST:
       case ReceptionistState::APPROACH_GUEST:
       case ReceptionistState::ASK_NAME:
-      case ReceptionistState::ASK_INTEREST:
-      case ReceptionistState::CONFIRM_GUEST_INFO:
+      case ReceptionistState::CONFIRM_NAME:
       case ReceptionistState::ASK_DRINK:
       case ReceptionistState::CONFIRM_DRINK:
+      case ReceptionistState::ASK_INTEREST:
+      case ReceptionistState::CONFIRM_INTEREST:
       case ReceptionistState::INTRODUCE_G1_TO_HOST:
       case ReceptionistState::INTRODUCE_G2_TO_HOST:
       case ReceptionistState::INTRODUCE_G1_TO_G2:
       case ReceptionistState::INTRODUCE_G2_TO_G1:
         return "GREETING";
+      case ReceptionistState::WAIT_DOORBELL:
       case ReceptionistState::WAIT_NAME:
-      case ReceptionistState::WAIT_INTEREST:
-      case ReceptionistState::WAIT_CONFIRM_GUEST_INFO:
+      case ReceptionistState::WAIT_CONFIRM_NAME:
       case ReceptionistState::WAIT_DRINK:
       case ReceptionistState::WAIT_CONFIRM_DRINK:
+      case ReceptionistState::WAIT_INTEREST:
+      case ReceptionistState::WAIT_CONFIRM_INTEREST:
         return "LISTENING";
       case ReceptionistState::EVALUATE_SIMILARITY:
         return "HAPPY";
@@ -644,7 +667,6 @@ private:
     face_host_retries_ = 0;
     face_g1_retries_ = 0;
     face_g2_retries_ = 0;
-    g1_desc_announced_ = false;
     look_camera_g1_announced_ = false;
     look_camera_g2_announced_ = false;
 
@@ -700,6 +722,25 @@ private:
       guest_idx_,
       reason.c_str());
 
+    if (next_state == ReceptionistState::WAIT_DOORBELL) {
+      doorbell_detected_ = false;
+      std::lock_guard<std::mutex> lock(bell_mutex_);
+      doorbell_last_label_.clear();
+    }
+
+    if (next_state == ReceptionistState::NAV_TO_DOOR) {
+      if (cur == ReceptionistState::INIT) {
+        nav_door_wait_person_active_ = true;
+        std::lock_guard<std::mutex> lock(vision_mutex_);
+        nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+        nav_door_person_last_rx_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      } else {
+        nav_door_wait_person_active_ = false;
+      }
+    } else if (cur == ReceptionistState::NAV_TO_DOOR) {
+      nav_door_wait_person_active_ = false;
+    }
+
     if (next_state == ReceptionistState::WAIT_GUEST ||
         next_state == ReceptionistState::WAIT_GUEST_SIT ||
         next_state == ReceptionistState::ASK_DRINK ||
@@ -708,7 +749,6 @@ private:
     {
       person_seen_ = false;
       standing_guest_seen_ = false;
-      last_wait_prompt_time_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
       std::lock_guard<std::mutex> lock(vision_mutex_);
       if (next_state == ReceptionistState::ASK_DRINK) {
         table_drinks_snapshot_.clear();
@@ -1156,7 +1196,7 @@ private:
       total_frames = attr_total_frames_;
     }
 
-    auto pickConsensus = [](
+    auto pickConsensus = [total_frames](
       const std::unordered_map<std::string, int> & counts,
       int & out_best_cnt,
       int & out_total) -> std::string
@@ -1171,7 +1211,10 @@ private:
           best_val = kv.first;
         }
       }
-      if (out_total < kMinAttrSamples || out_best_cnt == 0) {
+      if (total_frames < kMinAttrSamples || out_total < kMinAttrSamples ||
+          out_best_cnt < kMinAttrSamples ||
+          (static_cast<double>(out_best_cnt) / static_cast<double>(out_total)) < kMinAttrConsensusRatio)
+      {
         return "";
       }
       return best_val;
@@ -1250,7 +1293,7 @@ private:
       current_guest_.has_glasses ? "yes" : "no", glasses_cnt, total_frames);
   }
 
-  static std::string formatPersonDescription(const PersonProfile & person)
+  [[maybe_unused]] static std::string formatPersonDescription(const PersonProfile & person)
   {
     const bool has_gender = !isPlaceholderAttr(person.gender) &&
                             (person.gender == "male" || person.gender == "female");
@@ -1273,13 +1316,17 @@ private:
       verb = "is";
     }
 
+    constexpr size_t kMaxSpokenAttrs = 4;
+    size_t attr_count = 0;
+
     std::vector<std::string> parts;
-    if (has_gender) {
+    if (has_gender && attr_count < kMaxSpokenAttrs) {
       parts.push_back(person.gender);
+      ++attr_count;
     }
 
     std::vector<std::string> wearing_items;
-    if (has_shirt) {
+    if (has_shirt && attr_count < kMaxSpokenAttrs) {
       std::string shirt = person.shirt_color;
       if (shirt.find("shirt") == std::string::npos &&
           shirt.find("attire") == std::string::npos &&
@@ -1291,8 +1338,9 @@ private:
         (shirt.find("attire") != std::string::npos || shirt.find("clothes") != std::string::npos)
         ? shirt : ("a " + shirt);
       wearing_items.push_back(shirt_phrase);
+      ++attr_count;
     }
-    if (has_pants) {
+    if (has_pants && attr_count < kMaxSpokenAttrs) {
       std::string pants = person.pants_color;
       if (pants.find("pants") == std::string::npos &&
           pants.find("trousers") == std::string::npos &&
@@ -1302,12 +1350,15 @@ private:
         pants += " pants";
       }
       wearing_items.push_back(pants);
+      ++attr_count;
     }
-    if (has_hat) {
+    if (has_hat && attr_count < kMaxSpokenAttrs) {
       wearing_items.push_back("a hat");
+      ++attr_count;
     }
-    if (has_glasses) {
+    if (has_glasses && attr_count < kMaxSpokenAttrs) {
       wearing_items.push_back("glasses");
+      ++attr_count;
     }
     if (!wearing_items.empty()) {
       std::string wearing_str = wearing_items[0];
@@ -1322,7 +1373,7 @@ private:
       parts.push_back("wearing " + wearing_str);
     }
 
-    if (has_hair) {
+    if (has_hair && attr_count < kMaxSpokenAttrs) {
       const std::string hair_color_norm = normalize(person.hair_color);
       const std::string hair_len_norm = normalize(person.hair_length);
       const std::string hair_style_norm = normalize(person.hair_style);
@@ -1330,31 +1381,38 @@ private:
           hair_color_norm.find("bald") != std::string::npos)
       {
         parts.push_back("with bald hair");
+        ++attr_count;
       } else {
         std::string hair_desc;
-        if (has_hair_length && hair_color_norm.find(hair_len_norm) == std::string::npos) {
+        if (has_hair_length && attr_count < kMaxSpokenAttrs &&
+            hair_color_norm.find(hair_len_norm) == std::string::npos)
+        {
           hair_desc += person.hair_length;
+          ++attr_count;
         }
-        if (has_hair_style && hair_color_norm.find(hair_style_norm) == std::string::npos) {
+        if (has_hair_style && attr_count < kMaxSpokenAttrs &&
+            hair_color_norm.find(hair_style_norm) == std::string::npos)
+        {
           if (!hair_desc.empty()) hair_desc += " ";
           hair_desc += person.hair_style;
+          ++attr_count;
         }
-        if (has_hair_color) {
+        if (has_hair_color && attr_count < kMaxSpokenAttrs) {
           if (!hair_desc.empty()) hair_desc += " ";
           hair_desc += person.hair_color;
+          ++attr_count;
         }
-        if (hair_desc.find("hair") == std::string::npos) {
-          hair_desc += " hair";
+        if (!hair_desc.empty()) {
+          if (hair_desc.find("hair") == std::string::npos) {
+            hair_desc += " hair";
+          }
+          parts.push_back("with " + hair_desc);
         }
-        parts.push_back("with " + hair_desc);
       }
     }
 
-    if (!has_hat) {
-      parts.push_back("no use hat");
-    }
-    if (!has_glasses) {
-      parts.push_back("no use glasses");
+    if (parts.empty()) {
+      return "";
     }
 
     std::string out = pronoun + " " + verb + " " + parts[0];
@@ -1472,10 +1530,11 @@ private:
   bool isDialogWaitState(ReceptionistState s) const
   {
     return s == ReceptionistState::WAIT_NAME ||
-           s == ReceptionistState::WAIT_INTEREST ||
-           s == ReceptionistState::WAIT_CONFIRM_GUEST_INFO ||
+           s == ReceptionistState::WAIT_CONFIRM_NAME ||
            s == ReceptionistState::WAIT_DRINK ||
-           s == ReceptionistState::WAIT_CONFIRM_DRINK;
+           s == ReceptionistState::WAIT_CONFIRM_DRINK ||
+           s == ReceptionistState::WAIT_INTEREST ||
+           s == ReceptionistState::WAIT_CONFIRM_INTEREST;
   }
 
   bool canListen() const
@@ -1650,8 +1709,9 @@ private:
     {
       return false;
     }
-    if ((state_.load() == ReceptionistState::WAIT_CONFIRM_GUEST_INFO ||
-         state_.load() == ReceptionistState::WAIT_CONFIRM_DRINK) &&
+    if ((state_.load() == ReceptionistState::WAIT_CONFIRM_NAME ||
+         state_.load() == ReceptionistState::WAIT_CONFIRM_DRINK ||
+         state_.load() == ReceptionistState::WAIT_CONFIRM_INTEREST) &&
         parseYesNoIntent(norm_text) != 0 &&
         !isLikelyNoiseOrPromptEcho(norm_text))
     {
@@ -1859,7 +1919,10 @@ private:
         {"sara", "Sarah"},
         {"mohammad", "Muhammad"}, {"muhamad", "Muhammad"},
         {"ahmed", "Ahmad"}, {"robyn", "Robin"},
-        {"simona", "Simone"}, {"adele", "Adel"}, {"jule", "Jules"}
+        {"simona", "Simone"}, {"adele", "Adel"}, {"jule", "Jules"},
+        {"adrian", "Adrian"}, {"amara", "Amara"}, {"chloe", "kloe"},
+        {"elias", "Elias"}, {"isaac", "Isak"}, {"julian", "Julian"},
+        {"maya", "Maia"}, {"meteo", "Meteo"}, {"nina", "Nina"}, {"sofia", "Sofia"}
       };
       for (const auto & name : known_names_) {
         if (containsWholePhrase(norm, name)) return capitalizeWords(name);
@@ -1923,15 +1986,22 @@ private:
 
     if (slot == "interest") {
       static const std::vector<PhoneticAlias> kInterestAliases = {
+        {"garden", "Gardening"}, {"gardens", "Gardening"},
+        {"sciencefiction", "Science Fiction"}, {"sci fi", "Science Fiction"},
+        {"scifi", "Science Fiction"},
+        {"koking", "Cooking"}, {"cook", "Cooking"},
+        {"hikin", "Hiking"}, {"hike", "Hiking"},
+        {"photograph", "Photography"}, {"fotography", "Photography"},
+        {"classicalmusic", "Classical Music"}, {"classic music", "Classical Music"},
+        {"boardgame", "Board Games"}, {"board game", "Board Games"},
+        {"boardgames", "Board Games"},
+        {"footbaall", "Football"}, {"fotball", "Football"},
         {"robotic", "Robotics"}, {"robots", "Robotics"},
         {"programing", "Programming"}, {"program", "Programming"},
-        {"fotball", "Football"}, {"badminton", "Playing Badminton"},
-        {"tenis", "Playing Tennis"}, {"basket ball", "Basketball"},
-        {"photograph", "Photography"}, {"cook", "Cooking"},
-        {"game", "Gaming"}, {"games", "Gaming"},
-        {"swim", "Swimming"}, {"movie", "Movies"},
-        {"read", "Reading"}, {"travel", "Traveling"},
-        {"paint", "Painting"}, {"draw", "Drawing"},
+        {"badminton", "Playing Badminton"}, {"tenis", "Playing Tennis"},
+        {"basket ball", "Basketball"}, {"game", "Gaming"}, {"games", "Gaming"},
+        {"swim", "Swimming"}, {"movie", "Movies"}, {"read", "Reading"},
+        {"travel", "Traveling"}, {"paint", "Painting"}, {"draw", "Drawing"},
         {"dance", "Dancing"}, {"sport", "Sports"}, {"box", "Boxing"}
       };
       for (const auto & interest : known_interests_) {
@@ -1971,6 +2041,9 @@ private:
     if (n == "coding" || n == "programming") return "programming";
     if (n == "robotics" || n == "artificial intelligence") return "robotics and AI";
     if (n == "painting" || n == "drawing") return "art";
+    if (n == "classical music" || n == "music") return "music";
+    if (n.find("board game") != std::string::npos || n == "gaming") return "games";
+    if (n == "gardening" || n == "garden") return "gardening";
     return n;
   }
 
@@ -2052,11 +2125,30 @@ private:
     RCLCPP_INFO(get_logger(), "\033[1;33m[STT]\033[0m \"%s\"", message->data.c_str());
   }
 
+  void onDoorbellDetected(const std_msgs::msg::String::SharedPtr message)
+  {
+    if (!message || state_.load() != ReceptionistState::WAIT_DOORBELL) {
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(bell_mutex_);
+      doorbell_last_label_ = message->data;
+    }
+    doorbell_detected_ = true;
+  }
+
   void onPersonLabel(const std_msgs::msg::String::SharedPtr message)
   {
-    if (!isVisionActive() || !message || message->data.empty() ||
-        message->data.find("NO_PERSON") != std::string::npos)
-    {
+    if (!isVisionActive() || !message) {
+      return;
+    }
+    if (message->data.empty() || message->data.find("NO_PERSON") != std::string::npos) {
+      if (state_.load() == ReceptionistState::NAV_TO_DOOR &&
+          nav_door_wait_person_active_.load())
+      {
+        std::lock_guard<std::mutex> lock(vision_mutex_);
+        nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+      }
       return;
     }
 
@@ -2064,6 +2156,16 @@ private:
     {
       std::lock_guard<std::mutex> lock(vision_mutex_);
       last_person_seen_time_ = rx_time;
+      if (state_.load() == ReceptionistState::NAV_TO_DOOR &&
+          nav_door_wait_person_active_.load())
+      {
+        if (nav_door_person_since_.nanoseconds() == 0 ||
+            (rx_time - nav_door_person_last_rx_).seconds() > 0.5)
+        {
+          nav_door_person_since_ = rx_time;
+        }
+        nav_door_person_last_rx_ = rx_time;
+      }
     }
     person_seen_ = true;
 
@@ -2270,10 +2372,8 @@ private:
     if (cur != ReceptionistState::SCAN_GUEST_ATTRIBUTES &&
         cur != ReceptionistState::ASK_NAME &&
         cur != ReceptionistState::WAIT_NAME &&
-        cur != ReceptionistState::ASK_INTEREST &&
-        cur != ReceptionistState::WAIT_INTEREST &&
-        cur != ReceptionistState::CONFIRM_GUEST_INFO &&
-        cur != ReceptionistState::WAIT_CONFIRM_GUEST_INFO)
+        cur != ReceptionistState::CONFIRM_NAME &&
+        cur != ReceptionistState::WAIT_CONFIRM_NAME)
     {
       return;
     }
@@ -2568,17 +2668,78 @@ private:
         guests_.clear();
         initCurrentGuest(1);
         publishGuestNames();
-        transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
+        if (no_bell_mode_ == 0) {
+          transitionTo(
+            ReceptionistState::WAIT_DOORBELL,
+            "Start cycle for Guest 1; waiting for doorbell");
+        } else {
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Start cycle for Guest 1");
+        }
         break;
 
       // ------------------------------------------------------------------------
       // PHASE 1: ENTRANCE DOOR
       // ------------------------------------------------------------------------
+      case ReceptionistState::WAIT_DOORBELL: {
+        if (doorbell_detected_.exchange(false)) {
+          std::string bell_label;
+          {
+            std::lock_guard<std::mutex> lock(bell_mutex_);
+            bell_label = doorbell_last_label_;
+          }
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[DOORBELL]\033[0m Bell detected (%s); proceeding to entrance_door.",
+            bell_label.empty() ? "yamnet" : bell_label.c_str());
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Doorbell detected");
+          break;
+        }
+        const double wait_sec = (now() - state_enter_time_).seconds();
+        if (wait_sec >= bell_timeout_sec_) {
+          RCLCPP_WARN(
+            get_logger(),
+            "\033[1;33m[DOORBELL]\033[0m Timeout (%.1fs) without doorbell (noisy fallback); proceeding to entrance_door.",
+            bell_timeout_sec_);
+          transitionTo(ReceptionistState::NAV_TO_DOOR, "Doorbell timeout fallback (30s)");
+          break;
+        }
+        RCLCPP_INFO_THROTTLE(
+          get_logger(), *get_clock(), 3000,
+          "[WAIT_DOORBELL] Listening for doorbell via YAMNet ONNX (%.1f / %.1f s)...",
+          wait_sec, bell_timeout_sec_);
+        break;
+      }
       case ReceptionistState::NAV_TO_DOOR:
         if (last_nav_fail_time_.nanoseconds() > 0 &&
             (now() - last_nav_fail_time_).seconds() < nav_retry_cooldown_sec_)
         {
           return;
+        }
+        if (nav_door_wait_person_active_.load()) {
+          bool ready_to_move = false;
+          {
+            std::lock_guard<std::mutex> lock(vision_mutex_);
+            if (nav_door_person_since_.nanoseconds() > 0) {
+              const auto cur_now = now();
+              if ((cur_now - nav_door_person_last_rx_).seconds() > 0.5) {
+                nav_door_person_since_ = rclcpp::Time(0, 0, RCL_ROS_TIME);
+              } else if ((cur_now - nav_door_person_since_).seconds() >= 2.0) {
+                ready_to_move = true;
+              }
+            }
+          }
+          if (!ready_to_move) {
+            RCLCPP_INFO_THROTTLE(
+              get_logger(), *get_clock(), 2000,
+              "[NAV_TO_DOOR] Waiting for continuous person detection (2.0s) before moving...");
+            return;
+          }
+          nav_door_wait_person_active_ = false;
+          person_seen_ = false;
+          standing_guest_seen_ = false;
+          RCLCPP_INFO(
+            get_logger(),
+            "\033[1;32m[NAV_TO_DOOR]\033[0m Person detected continuously for 2.0s; moving to entrance_door.");
         }
         navigateTo("entrance_door", [this](bool success) {
           if (!success) return;
@@ -2598,11 +2759,6 @@ private:
           transitionTo(
             ReceptionistState::ALIGN_GUEST,
             "Standing guest detected; aligning heading and distance");
-        } else if (last_wait_prompt_time_.nanoseconds() == 0 ||
-                   (now() - last_wait_prompt_time_).seconds() >= wait_guest_prompt_sec_)
-        {
-          last_wait_prompt_time_ = now();
-          speakAsync("Please stand in front of me.");
         }
         break;
 
@@ -2711,7 +2867,7 @@ private:
             RCLCPP_INFO(
               get_logger(), "\033[1;32m[DIALOG NAME]\033[0m G%d -> \"%s\" (raw=\"%s\")",
               guest_idx_, parsed_name.c_str(), raw.c_str());
-            transitionTo(ReceptionistState::ASK_INTEREST, "Guest name captured");
+            transitionTo(ReceptionistState::CONFIRM_NAME, "Guest name captured");
           } else {
             RCLCPP_WARN(get_logger(), "[DIALOG NAME] Unrecognized \"%s\"", raw.c_str());
             state_enter_time_ = now();
@@ -2723,69 +2879,22 @@ private:
         }
         break;
 
-      case ReceptionistState::ASK_INTEREST: {
+      case ReceptionistState::CONFIRM_NAME: {
         std::string g_name;
         {
           std::lock_guard<std::mutex> lock(guest_mutex_);
           g_name = current_guest_.name;
         }
         speakAsync(
-          "Nice to meet you, " + g_name +
-          ". What is your interest? Please say: my interest is, then your interest.",
-          [this]() {
-            transitionTo(ReceptionistState::WAIT_INTEREST, "Waiting for guest interest");
-          });
-        break;
-      }
-
-      case ReceptionistState::WAIT_INTEREST:
-        if (has_new_utterance_.exchange(false)) {
-          std::string raw;
-          {
-            std::lock_guard<std::mutex> lock(stt_mutex_);
-            raw = heard_utterance_;
-          }
-          const std::string parsed_interest = parseSlotIntent(raw, "interest");
-          if (!parsed_interest.empty()) {
-            {
-              std::lock_guard<std::mutex> lock(guest_mutex_);
-              current_guest_.interest = parsed_interest;
-              if (guest_idx_ >= 1 && guests_.size() >= static_cast<size_t>(guest_idx_)) {
-                guests_[static_cast<size_t>(guest_idx_ - 1)] = current_guest_;
-              }
-            }
-            RCLCPP_INFO(
-              get_logger(), "\033[1;32m[DIALOG INTEREST]\033[0m G%d -> \"%s\" (raw=\"%s\")",
-              guest_idx_, parsed_interest.c_str(), raw.c_str());
-            transitionTo(ReceptionistState::CONFIRM_GUEST_INFO, "Guest interest captured");
-          } else {
-            RCLCPP_WARN(get_logger(), "[DIALOG INTEREST] Unrecognized \"%s\"", raw.c_str());
-            state_enter_time_ = now();
-            speakAsync("Sorry, please say: my interest is, then your interest.");
-          }
-        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
-          state_enter_time_ = now();
-          speakAsync("Sorry, please say: my interest is, then your interest.");
-        }
-        break;
-
-      case ReceptionistState::CONFIRM_GUEST_INFO: {
-        std::string g_name, g_interest;
-        {
-          std::lock_guard<std::mutex> lock(guest_mutex_);
-          g_name = current_guest_.name;
-          g_interest = current_guest_.interest;
-        }
-        speakAsync(
-          g_name + ", your interest is " + g_interest +
+          "Nice to meet you, " + g_name + ". Your name is " + g_name +
           ". Is that correct? Please say yes, correct, or no, wrong.",
           [this]() {
-            transitionTo(ReceptionistState::WAIT_CONFIRM_GUEST_INFO, "Waiting for guest info confirm");
+            transitionTo(ReceptionistState::WAIT_CONFIRM_NAME, "Waiting for name confirmation");
           });
         break;
       }
 
-      case ReceptionistState::WAIT_CONFIRM_GUEST_INFO:
+      case ReceptionistState::WAIT_CONFIRM_NAME:
         if (has_new_utterance_.exchange(false)) {
           std::string raw;
           {
@@ -2794,7 +2903,7 @@ private:
           }
           const int ans = parseYesNoIntent(raw);
           if (ans == 1) {
-            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> YES", raw.c_str());
+            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> YES", raw.c_str());
             bool already_locked = false;
             {
               std::lock_guard<std::mutex> v_lock(vision_mutex_);
@@ -2815,9 +2924,9 @@ private:
                 }
               }
             }
-            transitionTo(ReceptionistState::NAV_TO_BEVERAGE, "Guest info confirmed");
+            transitionTo(ReceptionistState::NAV_TO_BEVERAGE, "Guest name confirmed");
           } else if (ans == -1) {
-            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> NO", raw.c_str());
+            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> NO", raw.c_str());
             bool keep_locked_attrs = false;
             {
               std::lock_guard<std::mutex> v_lock(vision_mutex_);
@@ -2827,8 +2936,6 @@ private:
               std::lock_guard<std::mutex> lock(guest_mutex_);
               if (keep_locked_attrs) {
                 current_guest_.name.clear();
-                current_guest_.interest.clear();
-                current_guest_.drink.clear();
               } else {
                 resetGuestProfileFields(current_guest_, guest_idx_);
               }
@@ -2843,10 +2950,10 @@ private:
             }
             publishGuestNames();
             speakAsync("Sorry, let us try again. Please say: my name is, then your name.", [this]() {
-              transitionTo(ReceptionistState::WAIT_NAME, "Restarted name & interest");
+              transitionTo(ReceptionistState::WAIT_NAME, "Restarted guest name capture");
             });
           } else {
-            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM INFO]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
+            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM NAME]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
             state_enter_time_ = now();
             speakAsync("Please say yes, correct, or no, wrong.");
           }
@@ -3003,10 +3110,107 @@ private:
         }
 
         speakAsync(report, [this]() {
-          transitionTo(ReceptionistState::NAV_TO_LIVING_ROOM, "Beverage location announced");
+          transitionTo(ReceptionistState::ASK_INTEREST, "Beverage location announced; asking interest");
         });
         break;
       }
+
+      case ReceptionistState::ASK_INTEREST: {
+        std::string g_name;
+        {
+          std::lock_guard<std::mutex> lock(guest_mutex_);
+          g_name = current_guest_.name;
+        }
+        speakAsync(
+          "What is your interest, " + g_name +
+          "? Please say: my interest is, then your interest.",
+          [this]() {
+            transitionTo(ReceptionistState::WAIT_INTEREST, "Waiting for guest interest");
+          });
+        break;
+      }
+
+      case ReceptionistState::WAIT_INTEREST:
+        if (has_new_utterance_.exchange(false)) {
+          std::string raw;
+          {
+            std::lock_guard<std::mutex> lock(stt_mutex_);
+            raw = heard_utterance_;
+          }
+          const std::string parsed_interest = parseSlotIntent(raw, "interest");
+          if (!parsed_interest.empty()) {
+            {
+              std::lock_guard<std::mutex> lock(guest_mutex_);
+              current_guest_.interest = parsed_interest;
+              if (guests_.size() < static_cast<size_t>(guest_idx_)) {
+                guests_.push_back(current_guest_);
+              } else if (guest_idx_ >= 1) {
+                guests_[static_cast<size_t>(guest_idx_ - 1)] = current_guest_;
+              }
+            }
+            RCLCPP_INFO(
+              get_logger(), "\033[1;32m[DIALOG INTEREST]\033[0m G%d -> \"%s\" (raw=\"%s\")",
+              guest_idx_, parsed_interest.c_str(), raw.c_str());
+            transitionTo(ReceptionistState::CONFIRM_INTEREST, "Guest interest captured");
+          } else {
+            RCLCPP_WARN(get_logger(), "[DIALOG INTEREST] Unrecognized \"%s\"", raw.c_str());
+            state_enter_time_ = now();
+            speakAsync("Sorry, please say: my interest is, then your interest.");
+          }
+        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
+          state_enter_time_ = now();
+          speakAsync("Sorry, please say: my interest is, then your interest.");
+        }
+        break;
+
+      case ReceptionistState::CONFIRM_INTEREST: {
+        std::string g_interest;
+        {
+          std::lock_guard<std::mutex> lock(guest_mutex_);
+          g_interest = current_guest_.interest;
+        }
+        speakAsync(
+          "Your interest is " + g_interest +
+          ". Is that correct? Please say yes, correct, or no, wrong.",
+          [this]() {
+            transitionTo(ReceptionistState::WAIT_CONFIRM_INTEREST, "Waiting for interest confirmation");
+          });
+        break;
+      }
+
+      case ReceptionistState::WAIT_CONFIRM_INTEREST:
+        if (has_new_utterance_.exchange(false)) {
+          std::string raw;
+          {
+            std::lock_guard<std::mutex> lock(stt_mutex_);
+            raw = heard_utterance_;
+          }
+          const int ans = parseYesNoIntent(raw);
+          if (ans == 1) {
+            RCLCPP_INFO(get_logger(), "\033[1;32m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> YES", raw.c_str());
+            transitionTo(ReceptionistState::NAV_TO_LIVING_ROOM, "Guest interest confirmed");
+          } else if (ans == -1) {
+            RCLCPP_WARN(get_logger(), "\033[1;31m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> NO", raw.c_str());
+            {
+              std::lock_guard<std::mutex> lock(guest_mutex_);
+              current_guest_.interest.clear();
+              if (guest_idx_ >= 1 && guests_.size() >= static_cast<size_t>(guest_idx_)) {
+                guests_[static_cast<size_t>(guest_idx_ - 1)].interest.clear();
+              }
+            }
+            speakAsync("Sorry, let us try again. Please say: my interest is, then your interest.", [this]() {
+              transitionTo(ReceptionistState::WAIT_INTEREST, "Restarted guest interest capture");
+            });
+          } else {
+            RCLCPP_WARN(get_logger(), "\033[1;33m[DIALOG CONFIRM INTEREST]\033[0m \"%s\" -> UNRECOGNIZED", raw.c_str());
+            state_enter_time_ = now();
+            speakAsync("Please say yes, correct, or no, wrong.");
+          }
+        } else if ((now() - state_enter_time_).seconds() > dialog_reprompt_sec_) {
+          state_enter_time_ = now();
+          speakAsync("Please say yes, correct, or no, wrong.");
+        }
+        break;
 
       // ------------------------------------------------------------------------
       // PHASE 3: ESCORT TO LIVING ROOM & OFFER SEAT FIRST
@@ -3016,20 +3220,6 @@ private:
             (now() - last_nav_fail_time_).seconds() < nav_retry_cooldown_sec_)
         {
           return;
-        }
-
-        std::string escort_msg = "Please follow me to the living room.";
-        bool include_g1_desc = false;
-        {
-          std::lock_guard<std::mutex> lock(guest_mutex_);
-          if (guest_idx_ == 2 && !guests_.empty() && !g1_desc_announced_) {
-            const std::string g1_desc = formatPersonDescription(guests_[0]);
-            escort_msg += " The first guest is " + guests_[0].name + ".";
-            if (!g1_desc.empty()) {
-              escort_msg += " " + g1_desc + ".";
-            }
-            include_g1_desc = true;
-          }
         }
 
         navigateTo("living_room", [this](bool success) {
@@ -3045,12 +3235,8 @@ private:
             ReceptionistState::SEARCH_CHAIR,
             "Arrived at living_room; searching chair");
         });
-        // Optional Goal 2: ucapkan ajakan + deskripsi Guest 1 secara paralel sejak navigasi dimulai
         if (service_busy_.load()) {
-          if (include_g1_desc) {
-            g1_desc_announced_ = true;
-          }
-          speakAsync(escort_msg);
+          speakAsync("Please follow me to the living room.");
         }
         break;
       }
@@ -3151,7 +3337,15 @@ private:
           if (guests_.empty()) {
             RCLCPP_ERROR(get_logger(), "Missing Guest 1 profile for host introduction!");
             initCurrentGuest(2);
-            transitionTo(ReceptionistState::NAV_TO_DOOR, "Skipped G1-to-Host intro (missing profile)");
+            if (no_bell_mode_ == 0) {
+              transitionTo(
+                ReceptionistState::WAIT_DOORBELL,
+                "Skipped G1-to-Host intro (missing profile); waiting for Guest 2 doorbell");
+            } else {
+              transitionTo(
+                ReceptionistState::NAV_TO_DOOR,
+                "Skipped G1-to-Host intro (missing profile)");
+            }
             break;
           }
           host_copy = host_;
@@ -3166,9 +3360,15 @@ private:
 
           speakAsync(text, [this]() {
             initCurrentGuest(2);
-            transitionTo(
-              ReceptionistState::NAV_TO_DOOR,
-              "Introduced Guest 1 to Host; returning to door for Guest 2");
+            if (no_bell_mode_ == 0) {
+              transitionTo(
+                ReceptionistState::WAIT_DOORBELL,
+                "Introduced Guest 1 to Host; waiting for Guest 2 doorbell");
+            } else {
+              transitionTo(
+                ReceptionistState::NAV_TO_DOOR,
+                "Introduced Guest 1 to Host; returning to door for Guest 2");
+            }
           });
         };
 

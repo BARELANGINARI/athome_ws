@@ -2884,6 +2884,7 @@ ZedNode::ZedNode()
   declare_parameter("host_hair_color", std::string("black"));
   declare_parameter("host_hat", false);
   declare_parameter("host_glasses", false);
+  declare_parameter("host_auto_clothing", true);
   declare_parameter("enable_back_detection", true);
   declare_parameter("person_back_topic", std::string("/vision/person_back"));
 
@@ -3526,6 +3527,7 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
   {
     raw_shirt = raw_shirt.substr(0, raw_shirt.size() - suffix.size());
   }
+  const std::string raw_pants = get_parameter("host_pants_color").as_string();
 
   std::string host_photo = custom_photo_path.empty()
     ? get_parameter("host_photo").as_string()
@@ -3548,10 +3550,61 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     }
   }
 
+  std::string detected_shirt;
+  std::string detected_pants;
+  if (!img.empty() && get_parameter("host_auto_clothing").as_bool()) {
+    std::vector<YoloDetection> person_dets;
+    for (YoloDetector * detector : {&yolo_, &coco_bag_yolo_}) {
+      if (!detector->ready()) continue;
+      std::vector<YoloDetection> found;
+      detector->detect(img, {"person"}, found);
+      for (const auto & det : found) {
+        if (det.label == "person") person_dets.push_back(det);
+      }
+    }
+
+    const YoloDetection * best_person = nullptr;
+    for (const auto & det : person_dets) {
+      if (best_person == nullptr || det.rect.area() > best_person->rect.area()) {
+        best_person = &det;
+      }
+    }
+
+    if (best_person != nullptr) {
+      const cv::Rect person_bbox = best_person->rect;
+      const AttributeAnalyzer::DetectedFace face = analyzer_.detectFace(img, person_bbox);
+      if (face.valid && face.bbox.height > 5) {
+        const float head_h = static_cast<float>(face.bbox.height);
+        const float body_h = static_cast<float>(person_bbox.height);
+        const float below_face = static_cast<float>(person_bbox.y + person_bbox.height) -
+          static_cast<float>(face.bbox.y + face.bbox.height);
+        const bool has_torso = (body_h >= head_h * 3.0f) && (below_face >= head_h * 1.0f);
+        const bool has_legs = (body_h >= head_h * 4.5f) && (below_face >= head_h * 3.0f);
+
+        if (has_torso) {
+          const cv::Rect shirt_roi = AttributeAnalyzer::computeShirtRoi(img, person_bbox, {});
+          const std::string shirt = analyzer_.clothingColor(img, shirt_roi);
+          if (!shirt.empty() && shirt != "casual attire") detected_shirt = shirt;
+        }
+        if (has_legs) {
+          const cv::Rect pants_roi = AttributeAnalyzer::computePantsRoi(img, person_bbox, {});
+          const std::string pants = analyzer_.pantsColor(img, pants_roi);
+          if (!pants.empty()) detected_pants = pants;
+        }
+      }
+    }
+  }
+
   RegisteredPerson host_person;
   host_person.name = host_name;
-  host_person.clothing_color = raw_shirt;
-  host_person.pants_color = get_parameter("host_pants_color").as_string();
+  host_person.clothing_color = detected_shirt.empty() ? raw_shirt : detected_shirt;
+  host_person.pants_color = detected_pants.empty() ? raw_pants : detected_pants;
+  if (!detected_shirt.empty() || !detected_pants.empty()) {
+    RCLCPP_INFO(get_logger(),
+      "\033[1;32m[RECEPTIONIST]\033[0m Host clothing auto-detected from photo: shirt=%s, pants=%s",
+      detected_shirt.empty() ? "(param)" : detected_shirt.c_str(),
+      detected_pants.empty() ? "(param)" : detected_pants.c_str());
+  }
   host_person.gender = get_parameter("host_gender").as_string();
   host_person.hair_color = get_parameter("host_hair_color").as_string();
   host_person.has_hat = get_parameter("host_hat").as_bool();
@@ -3591,6 +3644,9 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     for (int sz : {64, 48}) {
       cv::Mat img_scaled;
       cv::resize(img, img_scaled, cv::Size(sz, sz), 0, 0, cv::INTER_AREA);
+      if (analyzer_.faceDetectorReady() && !analyzer_.detectFace(img_scaled).valid) {
+        continue;
+      }
       std::vector<float> feat_scaled = analyzer_.extractFaceFromImage(img_scaled);
       if (!feat_scaled.empty()) {
         host_person.face_gallery.push_back(feat_scaled);
@@ -3601,7 +3657,8 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     host_person.has_face_verified = true;
     RCLCPP_INFO(get_logger(),
       "\033[1;32m[RECEPTIONIST]\033[0m Host '%s' registered from photo (%dx%d, shirt: %s, pants: %s, gender: %s, hat: %s, glasses: %s, gallery: %zu templates)",
-      host_name.c_str(), img.cols, img.rows, raw_shirt.c_str(),
+      host_name.c_str(), img.cols, img.rows,
+      host_person.clothing_color.empty() ? "-" : host_person.clothing_color.c_str(),
       host_person.pants_color.empty() ? "-" : host_person.pants_color.c_str(),
       host_person.gender.c_str(),
       host_person.has_hat ? "yes" : "no",
@@ -3614,7 +3671,8 @@ void ZedNode::loadPreRegisteredHost(const std::string & custom_photo_path)
     host_person.has_face_verified = false;
     RCLCPP_INFO(get_logger(),
       "\033[1;32m[RECEPTIONIST]\033[0m Host '%s' pre-registered from attributes (shirt: %s, pants: %s, gender: %s, hat: %s, glasses: %s, photo pending self-learn)",
-      host_name.c_str(), raw_shirt.c_str(),
+      host_name.c_str(),
+      host_person.clothing_color.empty() ? "-" : host_person.clothing_color.c_str(),
       host_person.pants_color.empty() ? "-" : host_person.pants_color.c_str(),
       host_person.gender.c_str(),
       host_person.has_hat ? "yes" : "no",
@@ -5699,28 +5757,29 @@ void ZedNode::processChairs(const cv::Mat & bgr, const sl::Mat & cloud)
         }
       }
 
-      // Tolak orang yang postur 3D-nya jelas berdiri tegak dan hanya menyenggol tepi kursi
-      if (person.is_standing_posture &&
-          overlap_person < 0.30 && overlap_chair < 0.30 &&
-          !hip_inside && !chair_center_inside)
-      {
+      // Tolak orang yang postur 3D-nya jelas berdiri tegak
+      if (person.is_standing_posture) {
         return 0.0;
       }
 
-      // 4. Cek konsistensi kedalaman 3D (longgarkan untuk sofa lebar, postur duduk, atau overlap kuat)
+      // 4. Cek konsistensi kedalaman 3D dan posisi depan/belakang terhadap kursi
+      // (+X menjauhi kamera: person.x_m > chair.x berarti orang berada di belakang kursi)
       if (chair.has_pos && person.has_pos) {
+        const bool is_sofa = (chair.label == "sofa");
+        const double depth_diff = person.x_m - chair.x;
+        const double max_behind = is_sofa ? 0.70 : (person.is_sitting_posture ? 0.50 : 0.40);
+        if (depth_diff > max_behind) return 0.0;
+
         const double dist_3d = std::hypot(chair.x - person.x_m, chair.y - person.y_m);
-        const bool strong_match =
-          (chair.label == "sofa") || person.is_sitting_posture ||
-          ((overlap_chair > 0.20 || overlap_person > 0.20) &&
-           (hip_inside || kpt_inside || chair_center_inside));
-        const double max_dist_3d = strong_match ? 2.40 : 1.75;
+        const double max_dist_3d = is_sofa
+          ? (person.is_sitting_posture ? 1.80 : 1.60)
+          : (person.is_sitting_posture ? 1.05 : 0.85);
         if (dist_3d > max_dist_3d) return 0.0;
       }
 
       // Syarat kelayakan:
-      // Overlap 2D (> 4% dari kursi atau orang) ATAU keselarasan horizontal dengan posisi tubuh/postur duduk
-      const bool qualified = (overlap_chair > 0.04 || overlap_person > 0.04) ||
+      // Overlap 2D memadai (> 15% dari kursi atau orang) ATAU keselarasan horizontal dengan posisi tubuh/postur duduk
+      const bool qualified = (overlap_chair > 0.15 || overlap_person > 0.15) ||
                              (x_ratio > 0.20 &&
                               (hip_inside || center_inside || chair_center_inside ||
                                kpt_inside || person.is_sitting_posture));

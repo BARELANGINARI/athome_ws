@@ -102,3 +102,12 @@ stt_engine:
     tts_speaking_timeout_sec: 20.0        # Watchdog pembuka mute mic otomatis jika /hri/tts_done terlewat
     tts_post_mute_sec: 0.45                 # Lama mic tetap dimute setelah /hri/tts_done agar gema/ekor speaker tidak terekam
     task: "all"                           # Label log terminal: receptionist / help_me_carry / restaurant / all
+
+    # -------------------------------------------------------------------------
+    # 8. Deteksi Bel Pintu YAMNet ONNX (CPU-Only — /hri/doorbell_detected)
+    # -------------------------------------------------------------------------
+    yamnet_bell_enabled: true             # true = aktifkan deteksi bunyi bel via YAMNet ONNX
+    yamnet_model_path: "models/yamnet.onnx" # Path model YAMNet ONNX (absolut atau relatif share dir)
+    yamnet_class_map_path: "models/yamnet_class_map.csv" # Path peta kelas AudioSet YAMNet
+    yamnet_bell_threshold: 0.30           # Ambang probabilitas deteksi bel (0-1)
+    yamnet_bell_cooldown_sec: 3.0         # Jeda minimum antar event deteksi bel (detik)

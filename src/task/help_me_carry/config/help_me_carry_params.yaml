@@ -36,10 +36,10 @@ help_me_carry_node:
 
     # 3. VELOCITY LIMITS & PID GAINS
     min_vx: 0.08                              # Kecepatan maju minimal
-    max_vx: 0.55                              # Kecepatan maju maksimal
-    max_vy: 0.28                              # Kecepatan geser maksimal
-    max_wz: 0.75                              # Kecepatan putar maksimal
-    occlusion_max_vx: 0.30                    # Kecepatan saat oklusi
+    max_vx: 0.35                              # Kecepatan maju maksimal (profil pintu 0.77 m)
+    max_vy: 0.15                              # Kecepatan geser maksimal (lorong sempit)
+    max_wz: 0.60                              # Kecepatan putar maksimal
+    occlusion_max_vx: 0.20                    # Kecepatan saat oklusi
     kp_dist: 0.55                             # Gain jarak maju
     kp_yaw: 0.85                              # Gain sudut hadap
     kd_yaw: 0.15                              # Gain redaman sudut
@@ -47,20 +47,21 @@ help_me_carry_node:
     deadband_stop: 0.12                       # Deadband saat diam
 
     # 4. LOW-PASS FILTERING & SMOOTHING
-    alpha_v: 0.22                             # Filter kecepatan linear (diturunkan agar akselerasi/deselerasi lebih halus)
-    alpha_w: 0.25                             # Filter kecepatan sudut (diturunkan agar rotasi lebih halus)
+    alpha_v: 0.28                             # Filter kecepatan linear (lebih responsif saat mengerem)
+    alpha_w: 0.28                             # Filter kecepatan sudut
     bearing_beta: 0.35                        # Filter arah kamera
 
     # 5. LIDAR OBSTACLE & SAFETY CORRIDOR
+    # Profil untuk pintu tersempit 0.77 m (bodi radius 0.24 m, sisa 0.145 m per sisi)
     enable_avoidance: true                    # Aktifkan hindar rintangan
-    obstacle_distance: 0.65                   # Jarak mulai perlambat
-    footprint_radius: 0.24                    # Radius bodi robot
-    min_stop_x: 0.36                          # Jarak rem darurat
-    corridor_width: 0.28                      # Lebar koridor aman
+    obstacle_distance: 0.70                   # Jarak mulai perlambat
+    footprint_radius: 0.24                    # Radius bodi robot (lebar lateral, bukan jangkauan arm)
+    min_stop_x: 0.38                          # Jarak rem darurat
+    corridor_width: 0.25                      # Setengah lebar koridor aman (sesuai bodi 0.24 m)
     bypass_theta_offset_deg: 10.0             # Sudut hindar samping
-    peeking_avoid_dist: 1.10                  # Jarak intip halangan
-    peeking_strafe_speed: 0.22                # Kecepatan geser intip
-    peeking_timeout: 4.0                      # Timeout manuver intip
+    peeking_avoid_dist: 0.90                  # Jarak intip halangan
+    peeking_strafe_speed: 0.10                # Kecepatan geser intip (lorong sempit)
+    peeking_timeout: 2.0                      # Timeout manuver intip
 
     # 6. KALMAN FILTER TUNING & LIDAR FUSION
     enable_lidar_fusion: true                 # Aktifkan fusi LiDAR
@@ -113,7 +114,7 @@ help_me_carry_manager:
     tts_min_timeout_sec: 4.0                  # Durasi min TTS
     tts_sec_per_word: 0.5                     # Durasi per kata
     tts_timeout_margin_sec: 2.0               # Margin latensi TTS
-    follow_prompt_interval_sec: 3.0           # Interval pengingat ikut
+    arrived_stop_duration_sec: 3.0            # Durasi berhenti di threshold tiba
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
 
 help_me_carry_orchestrator:
@@ -125,7 +126,7 @@ help_me_carry_orchestrator:
     tts_min_timeout_sec: 4.0                  # Durasi min TTS
     tts_sec_per_word: 0.5                     # Durasi per kata
     tts_timeout_margin_sec: 2.0               # Margin latensi TTS
-    follow_prompt_interval_sec: 3.0           # Interval pengingat ikut
+    arrived_stop_duration_sec: 3.0            # Durasi berhenti di threshold tiba
     lifter_move_wait_sec: 3.0                 # Tunggu gerak lifter
 
 # =============================================================
