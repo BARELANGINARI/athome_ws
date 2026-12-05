@@ -34,6 +34,8 @@ receptionist_node:
     align_chair_min_speed: 0.14            # Kecepatan min kursi (di atas deadband motor agar tidak freeze)
     align_chair_max_speed: 0.25            # Kecepatan maks kursi
     align_chair_tolerance_rad: 0.08        # Toleransi sudut kursi (~4.5 deg agar tidak overshoot bolak-balik)
+    align_chair_tolerance_px: 40.0         # Toleransi horizontal pusat bbox kursi (piksel di 1280px, ~2.8 deg)
+    align_chair_center_offset_px: 0.0      # Offset kompensasi paralaks kamera kiri ZED vs posisi lengan (+kanan / -kiri)
     camera_width: 1280                     # Lebar piksel kamera
 
     guest_door_distance: 1.65               # Jarak target tamu pintu (m)

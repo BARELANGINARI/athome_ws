@@ -55,7 +55,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'enable_hri_logger',
-            default_value='true',
+            default_value='false',
             description='Enable automatic HRI conversation logger per trial.',
         ),
         DeclareLaunchArgument(
@@ -65,7 +65,7 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'enable_visualizer',
-            default_value='true',
+            default_value='false',
             description='Launch real-time HRI audio & parameter visualizer GUI.',
         ),
 

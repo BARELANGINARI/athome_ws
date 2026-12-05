@@ -400,8 +400,138 @@ cv::Mat buildTorsoDepthMask(const cv::Rect & roi, const sl::Mat & cloud)
   return mask;
 }
 
+cv::Mat buildPantsMask(
+  const cv::Mat & bgr_roi,
+  const cv::Rect & roi,
+  const std::vector<sl::float2> & kpt2d,
+  const sl::Mat * cloud)
+{
+  if (bgr_roi.empty() || roi.width <= 4 || roi.height <= 4) return cv::Mat();
+
+  const int img_w = (cloud != nullptr && cloud->getWidth() > 0)
+    ? static_cast<int>(cloud->getWidth()) : (roi.x + roi.width);
+  const int img_h = (cloud != nullptr && cloud->getHeight() > 0)
+    ? static_cast<int>(cloud->getHeight()) : (roi.y + roi.height);
+
+  auto inFrame = [&](const sl::float2 & p) {
+    return std::isfinite(p.x) && std::isfinite(p.y) &&
+           p.x >= 0.0f && p.y >= 0.0f &&
+           p.x < static_cast<float>(img_w) && p.y < static_cast<float>(img_h);
+  };
+
+  cv::Mat mask(roi.size(), CV_8UC1, cv::Scalar(0));
+  if (kpt2d.size() > 23) {
+    float hip_w = 0.0f;
+    if (inFrame(kpt2d[18]) && inFrame(kpt2d[22])) {
+      hip_w = std::abs(kpt2d[22].x - kpt2d[18].x);
+    }
+
+    constexpr std::array<std::pair<int, int>, 2> kLegPairs = {{{18, 19}, {22, 23}}};
+    for (const auto & pair : kLegPairs) {
+      const sl::float2 & hip = kpt2d[static_cast<size_t>(pair.first)];
+      const sl::float2 & knee = kpt2d[static_cast<size_t>(pair.second)];
+      if (!inFrame(hip) || !inFrame(knee)) continue;
+
+      const float dx = knee.x - hip.x;
+      const float dy = knee.y - hip.y;
+      const float seg_len = std::hypot(dx, dy);
+      if (seg_len < 12.0f) continue;
+
+      const cv::Point p0(
+        cvRound(hip.x + 0.30f * dx) - roi.x,
+        cvRound(hip.y + 0.30f * dy) - roi.y);
+      const cv::Point p1(
+        cvRound(hip.x + 0.88f * dx) - roi.x,
+        cvRound(hip.y + 0.88f * dy) - roi.y);
+
+      int thick = std::clamp(static_cast<int>(seg_len * 0.34f), 10, 54);
+      if (hip_w > 12.0f) {
+        thick = std::min(thick, std::max(10, static_cast<int>(hip_w * 0.62f)));
+      }
+      cv::line(mask, p0, p1, cv::Scalar(255), thick, cv::LINE_8);
+    }
+  }
+
+  if (cv::countNonZero(mask) < 20) {
+    mask.setTo(255);
+  }
+
+  if (cloud != nullptr) {
+    const int cw = static_cast<int>(cloud->getWidth());
+    const int ch = static_cast<int>(cloud->getHeight());
+    if (cw > 0 && ch > 0) {
+      std::vector<float> thigh_depths;
+      for (int row = 0; row < roi.height; row += 2) {
+        const int py = roi.y + row;
+        if (py < 0 || py >= ch) continue;
+        const uint8_t * mptr = mask.ptr<uint8_t>(row);
+        for (int col = 0; col < roi.width; col += 2) {
+          if (mptr[col] == 0) continue;
+          const int px = roi.x + col;
+          if (px < 0 || px >= cw) continue;
+          sl::float4 pt{NAN, NAN, NAN, NAN};
+          cloud->getValue(px, py, &pt);
+          if (std::isfinite(pt.x) && pt.x > 20.0f && pt.x < 600.0f) {
+            thigh_depths.push_back(pt.x);
+          }
+        }
+      }
+      if (thigh_depths.size() >= 6) {
+        const float pants_x_cm = getMedian(thigh_depths);
+        const int before_kept = cv::countNonZero(mask);
+        cv::Mat depth_filtered = mask.clone();
+        int kept = 0;
+        for (int row = 0; row < roi.height; ++row) {
+          const int py = roi.y + row;
+          if (py < 0 || py >= ch) continue;
+          uint8_t * mptr = depth_filtered.ptr<uint8_t>(row);
+          for (int col = 0; col < roi.width; ++col) {
+            if (mptr[col] == 0) continue;
+            const int px = roi.x + col;
+            if (px < 0 || px >= cw) continue;
+            sl::float4 pt{NAN, NAN, NAN, NAN};
+            cloud->getValue(px, py, &pt);
+            if (std::isfinite(pt.x) && pt.x > 10.0f && std::abs(pt.x - pants_x_cm) > 30.0f) {
+              mptr[col] = 0;
+            } else {
+              ++kept;
+            }
+          }
+        }
+        if (kept >= std::max(16, before_kept / 4)) {
+          mask = depth_filtered;
+        }
+      }
+    }
+  }
+
+  cv::Mat ycrcb;
+  cv::cvtColor(bgr_roi, ycrcb, cv::COLOR_BGR2YCrCb);
+  cv::Mat non_skin_mask = mask.clone();
+  for (int row = 0; row < bgr_roi.rows; ++row) {
+    const cv::Vec3b * yc = ycrcb.ptr<cv::Vec3b>(row);
+    uint8_t * mptr = non_skin_mask.ptr<uint8_t>(row);
+    for (int col = 0; col < bgr_roi.cols; ++col) {
+      if (mptr[col] == 0) continue;
+      const uint8_t y = yc[col][0];
+      const uint8_t cr = yc[col][1];
+      const uint8_t cb = yc[col][2];
+      if (y > 60 && cr >= 133 && cr <= 173 && cb >= 77 && cb <= 127) {
+        mptr[col] = 0;
+      }
+    }
+  }
+  const int mask_cnt = cv::countNonZero(mask);
+  const int non_skin_cnt = cv::countNonZero(non_skin_mask);
+  if (non_skin_cnt >= std::max(20, static_cast<int>(mask_cnt * 0.35))) {
+    mask = non_skin_mask;
+  }
+
+  return mask;
+}
+
 DominantColorInfo analyzeDominantShirtColor(
-  const cv::Mat & bgr_roi, const cv::Mat & depth_mask = cv::Mat())
+  const cv::Mat & bgr_roi, const cv::Mat & depth_mask = cv::Mat(), bool is_pants = false)
 {
   static constexpr std::array<const char *, 11> kColorNames = {
     "black", "white", "gray", "red", "orange", "yellow", "green", "blue", "purple", "pink", "brown"
@@ -450,8 +580,8 @@ DominantColorInfo analyzeDominantShirtColor(
       const int idx = classifyShirtColorLab(p_lab);
       map_ptr[col] = static_cast<uint8_t>(idx);
 
-      // Prioritaskan area tengah torso agar tidak terganggu tepi lengan/kursi
-      const double w = (center_row && col >= c0 && col < c1) ? 2.0 : 1.0;
+      // Untuk baju: prioritaskan area tengah torso; untuk celana: bobot seragam karena mask sudah mengikuti 2 paha
+      const double w = (!is_pants && center_row && col >= c0 && col < c1) ? 2.0 : 1.0;
       weights[idx] += w;
       total_weight += w;
 
@@ -484,9 +614,12 @@ DominantColorInfo analyzeDominantShirtColor(
       total_chrom_weight += weights[i];
       if (weights[i] > weights[best_chrom_idx]) best_chrom_idx = i;
     }
-    const double min_chrom_c = (best_chrom_idx == 10) ? 6.5 : 12.0;
+    const double min_chrom_c = is_pants
+      ? ((best_chrom_idx == 10) ? 5.5 : (best_chrom_idx == 7 ? 9.5 : 11.5))
+      : ((best_chrom_idx == 10) ? 6.5 : 12.0);
+    const double min_chrom_ratio = is_pants ? 0.16 : 0.20;
     if (counts[best_chrom_idx] > 0 &&
-        weights[best_chrom_idx] >= total_weight * 0.20 &&
+        weights[best_chrom_idx] >= total_weight * min_chrom_ratio &&
         weights[best_chrom_idx] >= total_chrom_weight * 0.55)
     {
       const double ca = sum_la[best_chrom_idx] / counts[best_chrom_idx];
@@ -1178,64 +1311,81 @@ public:
   {
     if (bgr.empty()) return cv::Rect();
 
-    // 1. Jika keypoint pinggul tersedia (BODY_34: kpt[18]=LEFT_HIP, kpt[22]=RIGHT_HIP,
-    //    kpt[19]=LEFT_KNEE, kpt[23]=RIGHT_KNEE)
-    if (kpt.size() > 23 && validKeypoint(kpt[18]) && validKeypoint(kpt[22])) {
-      const float hx = (kpt[18].x + kpt[22].x) * 0.5f;
-      const float hy = (kpt[18].y + kpt[22].y) * 0.5f;
-      const float hip_w = std::abs(kpt[22].x - kpt[18].x);
+    // 1. Jika keypoint live tersedia (BODY_34: kpt[18]=LEFT_HIP, kpt[22]=RIGHT_HIP,
+    //    kpt[19]=LEFT_KNEE, kpt[23]=RIGHT_KNEE), wajib ada segmen paha valid di dalam frame
+    if (!kpt.empty()) {
+      auto inFrame = [&](const sl::float2 & p) {
+        return validKeypoint(p) &&
+               p.x < static_cast<float>(bgr.cols - 2) &&
+               p.y < static_cast<float>(bgr.rows - 4);
+      };
 
-      if (hip_w > 10.0f) {
-        float min_x = std::min(kpt[18].x, kpt[22].x);
-        float max_x = std::max(kpt[18].x, kpt[22].x);
-        float knee_y_sum = 0.0f;
-        int knee_cnt = 0;
-
-        if (validKeypoint(kpt[19])) {
-          min_x = std::min(min_x, kpt[19].x);
-          max_x = std::max(max_x, kpt[19].x);
-          knee_y_sum += kpt[19].y;
-          knee_cnt++;
-        }
-        if (validKeypoint(kpt[23])) {
-          min_x = std::min(min_x, kpt[23].x);
-          max_x = std::max(max_x, kpt[23].x);
-          knee_y_sum += kpt[23].y;
-          knee_cnt++;
-        }
-
-        int px = 0, py = 0, pw = 0, ph = 0;
-        if (knee_cnt > 0) {
-          const float ky = knee_y_sum / static_cast<float>(knee_cnt);
-          const float leg_dy = std::max(0.0f, ky - hy);
-          const float cx = (min_x + max_x) * 0.5f;
-          const float fpw = std::max(hip_w * 1.15f, (max_x - min_x) * 0.90f);
-          pw = static_cast<int>(fpw);
-          px = static_cast<int>(cx - fpw * 0.5f);
-          py = static_cast<int>(hy + std::max(2.0f, leg_dy * 0.08f));
-          ph = static_cast<int>(std::max({hip_w * 0.85f, leg_dy * 1.05f, 16.0f}));
-        } else {
-          pw = static_cast<int>(hip_w * 1.20f);
-          ph = static_cast<int>(hip_w * 1.35f);
-          px = static_cast<int>(hx - pw * 0.5f);
-          py = static_cast<int>(hy + hip_w * 0.10f);
-        }
-
-        cv::Rect roi(px, py, pw, ph);
-        roi &= cv::Rect(0, 0, bgr.cols, bgr.rows);
-        if (bbox.width > 10 && bbox.height > 10) {
-          roi &= bbox;
-        }
-        if (roi.width >= 10 && roi.height >= 10) return roi;
+      float hip_w = 0.0f;
+      if (kpt.size() > 23 && inFrame(kpt[18]) && inFrame(kpt[22])) {
+        hip_w = std::abs(kpt[22].x - kpt[18].x);
       }
+
+      float min_x = std::numeric_limits<float>::max();
+      float min_y = std::numeric_limits<float>::max();
+      float max_x = -std::numeric_limits<float>::max();
+      float max_y = -std::numeric_limits<float>::max();
+      bool has_thigh = false;
+
+      if (kpt.size() > 23) {
+        constexpr std::array<std::pair<int, int>, 2> kLegPairs = {{{18, 19}, {22, 23}}};
+        for (const auto & pair : kLegPairs) {
+          const sl::float2 & hip = kpt[static_cast<size_t>(pair.first)];
+          const sl::float2 & knee = kpt[static_cast<size_t>(pair.second)];
+          if (!inFrame(hip) || !inFrame(knee)) continue;
+
+          const float dx = knee.x - hip.x;
+          const float dy = knee.y - hip.y;
+          const float seg_len = std::hypot(dx, dy);
+          if (seg_len < 12.0f) continue;
+
+          const float p0x = hip.x + 0.30f * dx;
+          const float p0y = hip.y + 0.30f * dy;
+          const float p1x = hip.x + 0.88f * dx;
+          const float p1y = hip.y + 0.88f * dy;
+          const float mid_y = 0.5f * (p0y + p1y);
+          if (mid_y >= static_cast<float>(bgr.rows - 10)) continue;
+
+          float half_w = std::clamp(seg_len * 0.20f, 8.0f, 32.0f);
+          if (hip_w > 12.0f) {
+            half_w = std::min(half_w, std::max(8.0f, hip_w * 0.36f));
+          }
+
+          min_x = std::min({min_x, p0x - half_w, p1x - half_w});
+          max_x = std::max({max_x, p0x + half_w, p1x + half_w});
+          min_y = std::min({min_y, p0y - half_w * 0.35f, p1y - half_w * 0.35f});
+          max_y = std::max({max_y, p0y + half_w * 0.35f, p1y + half_w * 0.35f});
+          has_thigh = true;
+        }
+      }
+
+      if (!has_thigh) {
+        return cv::Rect();
+      }
+
+      cv::Rect roi(
+        static_cast<int>(std::floor(min_x)),
+        static_cast<int>(std::floor(min_y)),
+        static_cast<int>(std::ceil(max_x - min_x)),
+        static_cast<int>(std::ceil(max_y - min_y)));
+      roi &= cv::Rect(0, 0, bgr.cols, bgr.rows);
+      if (bbox.width > 10 && bbox.height > 10) {
+        roi &= bbox;
+      }
+      if (roi.width >= 10 && roi.height >= 10) return roi;
+      return cv::Rect();
     }
 
-    // 2. Fallback jika keypoint pinggul tidak terdeteksi, gunakan proporsi bagian bawah bbox
+    // 2. Fallback khusus foto statis tanpa keypoint (loadPreRegisteredHost)
     if (bbox.width > 10 && bbox.height > 10) {
-      const int pw = std::max(10, static_cast<int>(bbox.width * 0.55f));
-      const int ph = std::max(10, static_cast<int>(bbox.height * 0.34f));
-      const int px = std::clamp(bbox.x + static_cast<int>(bbox.width * 0.225f), 0, bgr.cols - pw);
-      const int py = std::clamp(bbox.y + static_cast<int>(bbox.height * 0.52f), 0, bgr.rows - ph);
+      const int pw = std::max(10, static_cast<int>(bbox.width * 0.52f));
+      const int ph = std::max(10, static_cast<int>(bbox.height * 0.32f));
+      const int px = std::clamp(bbox.x + static_cast<int>(bbox.width * 0.24f), 0, bgr.cols - pw);
+      const int py = std::clamp(bbox.y + static_cast<int>(bbox.height * 0.56f), 0, bgr.rows - ph);
 
       cv::Rect roi(px, py, pw, ph);
       roi &= cv::Rect(0, 0, bgr.cols, bgr.rows);
@@ -1249,7 +1399,8 @@ public:
     const cv::Mat & bgr, const cv::Rect & roi,
     const std::string & suffix, const std::string & fallback,
     const sl::Mat * cloud = nullptr,
-    const cv::Vec3f & wb_gain = cv::Vec3f(1.0f, 1.0f, 1.0f))
+    const cv::Vec3f & wb_gain = cv::Vec3f(1.0f, 1.0f, 1.0f),
+    const std::vector<sl::float2> & kpt = {})
   {
     if (bgr.empty() || roi.width <= 5 || roi.height <= 5) return fallback;
 
@@ -1257,13 +1408,17 @@ public:
     if (safe_roi.area() <= 0) return fallback;
 
     cv::Mat cropped = zed_vision::applyWhiteBalance(bgr(safe_roi), wb_gain);
-    cv::Mat depth_mask = (cloud != nullptr)
-      ? zed_vision::buildTorsoDepthMask(safe_roi, *cloud)
-      : cv::Mat();
+    const bool is_pants = (suffix == "pants");
+    cv::Mat depth_mask;
+    if (is_pants) {
+      depth_mask = zed_vision::buildPantsMask(cropped, safe_roi, kpt, cloud);
+    } else if (cloud != nullptr) {
+      depth_mask = zed_vision::buildTorsoDepthMask(safe_roi, *cloud);
+    }
 
     // 1. Cari warna dominan (tahan bayangan gelap, teks/logo, lampu ruangan, & background)
     const zed_vision::DominantColorInfo dom =
-      zed_vision::analyzeDominantShirtColor(cropped, depth_mask);
+      zed_vision::analyzeDominantShirtColor(cropped, depth_mask, is_pants);
     if (!dom.valid) return fallback;
 
     std::string chosen_color = dom.name;
@@ -1363,9 +1518,10 @@ public:
   std::string pantsColor(
     const cv::Mat & bgr, const cv::Rect & roi,
     const sl::Mat * cloud = nullptr,
-    const cv::Vec3f & wb_gain = cv::Vec3f(1.0f, 1.0f, 1.0f))
+    const cv::Vec3f & wb_gain = cv::Vec3f(1.0f, 1.0f, 1.0f),
+    const std::vector<sl::float2> & kpt = {})
   {
-    return detectGarmentColor(bgr, roi, "pants", "", cloud, wb_gain);
+    return detectGarmentColor(bgr, roi, "pants", "", cloud, wb_gain, kpt);
   }
 
   std::string clothingColor(
@@ -2783,7 +2939,6 @@ private:
   int person_attr_frame_{0};
   std::vector<YoloDetection> last_bag_dets_;
   std::vector<YoloDetection> last_drink_dets_;
-  std::vector<YoloDetection> last_chair_dets_;
 
   OperatorMemory op_mem_;
   std::unordered_map<int, WaveMemory> wave_memory_;
@@ -4274,7 +4429,7 @@ void ZedNode::processPersons(const cv::Mat & bgr, const sl::Mat & cloud)
       entry_pants_rois[i] = AttributeAnalyzer::computePantsRoi(bgr, e.bbox, kpt2d);
       std::string raw_pants;
       if (run_attr_infer && entry_pants_rois[i].width > 5 && entry_pants_rois[i].height > 5) {
-        raw_pants = analyzer_.pantsColor(bgr, entry_pants_rois[i], &cloud, wb_gain);
+        raw_pants = analyzer_.pantsColor(bgr, entry_pants_rois[i], &cloud, wb_gain, kpt2d);
       }
       if (!raw_pants.empty()) {
         entry_pants[i] = updateAttributeVote(pants_color_memory_, e.id, raw_pants, current_time);
@@ -5681,7 +5836,6 @@ void ZedNode::publishGuestNames()
 void ZedNode::processChairs(const cv::Mat & bgr, const sl::Mat & cloud)
 {
   if (!enable_chair_) {
-    last_chair_dets_.clear();
     preview_chairs_.clear();
     std_msgs::msg::String chair_msg;
     chair_msg.data = "";
@@ -5692,26 +5846,15 @@ void ZedNode::processChairs(const cv::Mat & bgr, const sl::Mat & cloud)
     return;
   }
 
-  static rclcpp::Time last_chair_hit_time(0, 0, RCL_ROS_TIME);
-  std::vector<YoloDetection> dets = last_chair_dets_;
-  if ((chair_frame_++ % yolo_stride_) == (2 % yolo_stride_)) {
-    std::vector<YoloDetection> fresh_dets;
-    if (chair_yolo_.ready()) {
-      chair_yolo_.detect(bgr, {}, fresh_dets);
-    } else if (enable_yolo_ && yolo_.ready()) {
-      yolo_.detect(bgr, chair_labels_, fresh_dets);
-    }
-    if (!fresh_dets.empty()) {
-      dets = fresh_dets;
-      last_chair_dets_ = fresh_dets;
-      last_chair_hit_time = now();
-    } else if ((now() - last_chair_hit_time).seconds() < 1.5) {
-      // Pertahankan deteksi kursi terakhir hingga 1.5s jika YOLO miss sesaat saat robot berputar
-      dets = last_chair_dets_;
-    } else {
-      dets.clear();
-      last_chair_dets_.clear();
-    }
+  if ((chair_frame_++ % yolo_stride_) != (2 % yolo_stride_)) {
+    return;
+  }
+
+  std::vector<YoloDetection> dets;
+  if (chair_yolo_.ready()) {
+    chair_yolo_.detect(bgr, {}, dets);
+  } else if (enable_yolo_ && yolo_.ready()) {
+    yolo_.detect(bgr, chair_labels_, dets);
   }
 
   struct ActiveChair

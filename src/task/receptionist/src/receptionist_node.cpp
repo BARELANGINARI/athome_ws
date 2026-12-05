@@ -161,6 +161,8 @@ public:
     declare_parameter<double>("align_chair_min_speed", 0.12);
     declare_parameter<double>("align_chair_max_speed", 0.28);
     declare_parameter<double>("align_chair_tolerance_rad", 0.035);
+    declare_parameter<double>("align_chair_tolerance_px", 40.0);
+    declare_parameter<double>("align_chair_center_offset_px", 0.0);
     camera_width_ = 672;
     declare_parameter<int>("camera_width", 672);
 
@@ -223,6 +225,8 @@ public:
     align_chair_min_speed_ = get_parameter("align_chair_min_speed").as_double();
     align_chair_max_speed_ = get_parameter("align_chair_max_speed").as_double();
     align_chair_tolerance_rad_ = get_parameter("align_chair_tolerance_rad").as_double();
+    align_chair_tolerance_px_ = get_parameter("align_chair_tolerance_px").as_double();
+    align_chair_center_offset_px_ = get_parameter("align_chair_center_offset_px").as_double();
     camera_width_ = get_parameter("camera_width").as_int();
 
     // TF2 Buffer & Listener untuk mendapatkan posisi/yaw robot di frame map
@@ -577,7 +581,6 @@ public:
     bool has_occupied_chair = false;
     std::string occupied_chairs_info;
 
-    bool has_any_chair = false;
     std::string all_chairs_info;
 
     if (!msg->data.empty()) {
@@ -609,7 +612,6 @@ public:
         }
 
         if (dist_ok) {
-          has_any_chair = true;
           if (!all_chairs_info.empty()) {
             all_chairs_info += ";";
           }
@@ -637,21 +639,18 @@ public:
       }
     }
 
-    if (has_any_chair) {
-      last_all_chairs_time_ = now();
-      latest_all_chairs_info_ = all_chairs_info;
-    }
+    chair_msg_seq_++;
+    last_all_chairs_time_ = now();
+    latest_all_chairs_info_ = all_chairs_info;
+    last_chair_time_ = now();
+    latest_chair_info_ = empty_chairs_info;
 
     if (has_empty_chair) {
-      last_chair_time_ = now();
-      latest_chair_info_ = empty_chairs_info;
       consecutive_chair_frames_++;
       chair_detected_ = true;
     } else {
       consecutive_chair_frames_ = 0;
-      if ((now() - last_chair_time_).seconds() > 2.0) {
-        chair_detected_ = false;
-      }
+      chair_detected_ = false;
     }
 
     if (has_occupied_chair) {
@@ -672,17 +671,20 @@ public:
     // /vision/empty_seat mempublikasikan sisi kursi kosong ("left", "center", "right") atau "none"
     if (!msg->data.empty() && msg->data != "none") {
       last_chair_time_ = now();
-      if (latest_chair_info_.empty() || !chair_detected_) {
+      if (latest_chair_info_.empty() || !chair_detected_ ||
+          latest_chair_info_.rfind("empty_seat:", 0) == 0)
+      {
         latest_chair_info_ = "empty_seat:" + msg->data;
+        chair_msg_seq_++;
       }
       consecutive_chair_frames_++;
       chair_detected_ = true;
-    } else if (msg->data == "none") {
+    } else if (msg->data.empty() || msg->data == "none") {
       if (latest_chair_info_.rfind("empty_seat:", 0) == 0) {
+        latest_chair_info_.clear();
         consecutive_chair_frames_ = 0;
-        if ((now() - last_chair_time_).seconds() > 2.0) {
-          chair_detected_ = false;
-        }
+        chair_detected_ = false;
+        chair_msg_seq_++;
       }
     }
   }
@@ -1239,11 +1241,9 @@ public:
     has_locked_host_yaw_ = false;
     has_locked_guest1_yaw_ = false;
     has_locked_guest2_yaw_ = false;
-    has_locked_empty_chair_yaw_ = false;
     locked_host_yaw_ = 0.0;
     locked_guest1_yaw_ = 0.0;
     locked_guest2_yaw_ = 0.0;
-    locked_empty_chair_yaw_ = 0.0;
   }
 
   bool isYawCollidingWithLockedPeople(double abs_yaw, double min_sep_rad = 0.25)
@@ -1354,68 +1354,77 @@ public:
 
     publishStatus("Service /search_chair called: Aligning to detected chair in view...");
 
-    // Helper untuk mengambil data kursi terdeteksi terkini (empty maupun occupied) yang tidak bertabrakan dengan kursi Host/Guest 1
-    // Jika use_locked_yaw = true, kunci pilihan pada kursi yang sudutnya paling dekat dengan locked_yaw
-    auto get_current_empty_chair = [this](bool use_locked_yaw = false, double locked_yaw = 0.0, double max_age_sec = 2.5) -> EmptyChairTarget {
-      std::string raw;
+    // Helper fresh-only: ambil data kursi terkini (prioritas kursi empty, fallback all chairs) tanpa memori kursi lama
+    auto get_current_empty_chair = [this](uint64_t * out_seq = nullptr, double max_age_sec = 0.6) -> EmptyChairTarget {
+      std::string raw_empty;
+      std::string raw_all;
       {
         std::lock_guard<std::mutex> lock(chair_mutex_);
-        if (!latest_all_chairs_info_.empty() && (now() - last_all_chairs_time_).seconds() < max_age_sec) {
-          raw = latest_all_chairs_info_;
-        } else if (!latest_chair_info_.empty() && (now() - last_chair_time_).seconds() < max_age_sec) {
-          raw = latest_chair_info_;
+        if (out_seq) {
+          *out_seq = chair_msg_seq_;
+        }
+        const rclcpp::Time cur_time = now();
+        if (!latest_chair_info_.empty() && (cur_time - last_chair_time_).seconds() < max_age_sec) {
+          raw_empty = latest_chair_info_;
+        }
+        if (!latest_all_chairs_info_.empty() && (cur_time - last_all_chairs_time_).seconds() < max_age_sec) {
+          raw_all = latest_all_chairs_info_;
         }
       }
-      if (raw.empty()) return EmptyChairTarget();
+      if (raw_empty.empty() && raw_all.empty()) return EmptyChairTarget();
 
       double cur_yaw = 0.0;
       const bool have_yaw = getRobotYaw(cur_yaw);
-      if (raw.rfind("empty_seat:", 0) == 0 || !have_yaw) {
-        EmptyChairTarget ec = parseEmptyChair(raw, true);
-        if (ec.valid && have_yaw && isYawCollidingWithLockedPeople(normalize_angle(cur_yaw + ec.angle_err))) {
-          ec.valid = false;
+
+      auto filter_and_parse = [&](const std::string & raw, bool allow_occupied) -> EmptyChairTarget {
+        if (raw.empty()) return EmptyChairTarget();
+        if (raw.rfind("empty_seat:", 0) == 0 || !have_yaw) {
+          EmptyChairTarget ec = parseEmptyChair(raw, allow_occupied);
+          if (ec.valid && have_yaw && isYawCollidingWithLockedPeople(normalize_angle(cur_yaw + ec.angle_err))) {
+            ec.valid = false;
+          }
+          return ec;
         }
+
+        std::string filtered;
+        std::stringstream ss(raw);
+        std::string item;
+        while (std::getline(ss, item, ';')) {
+          if (item.empty()) continue;
+          EmptyChairTarget one = parseEmptyChair(item, allow_occupied);
+          if (!one.valid) continue;
+          const double abs_yaw = normalize_angle(cur_yaw + one.angle_err);
+          if (isYawCollidingWithLockedPeople(abs_yaw)) continue;
+          if (!filtered.empty()) filtered += ";";
+          filtered += item;
+        }
+        return parseEmptyChair(filtered, allow_occupied);
+      };
+
+      EmptyChairTarget ec = filter_and_parse(raw_empty, false);
+      if (ec.valid) {
         return ec;
       }
-
-      // Filter setiap kursi terdeteksi di raw terhadap posisi Host/Guest 1 yang terkunci
-      std::string filtered;
-      EmptyChairTarget best_locked;
-      double best_yaw_diff = 0.35; // toleransi ~20 deg untuk mempertahankan kursi yang sama
-      std::stringstream ss(raw);
-      std::string item;
-      while (std::getline(ss, item, ';')) {
-        if (item.empty()) continue;
-        EmptyChairTarget one = parseEmptyChair(item, true);
-        if (!one.valid) continue;
-        const double abs_yaw = normalize_angle(cur_yaw + one.angle_err);
-        if (isYawCollidingWithLockedPeople(abs_yaw)) continue;
-        if (use_locked_yaw) {
-          const double y_diff = std::abs(normalize_angle(abs_yaw - locked_yaw));
-          if (y_diff <= best_yaw_diff) {
-            best_yaw_diff = y_diff;
-            best_locked = one;
-          }
-        }
-        if (!filtered.empty()) filtered += ";";
-        filtered += item;
-      }
-      if (use_locked_yaw && best_locked.valid) {
-        return best_locked;
-      }
-      return parseEmptyChair(filtered, true);
+      return filter_and_parse(raw_all, true);
     };
 
     auto start_time = now();
+    (void)start_time;
     bool chair_found = false;
     bool aligned = false;
     EmptyChairTarget current_target;
     rclcpp::Rate loop_rate(20.0); // 20 Hz kontrol loop
 
-    // Cek target kursi kosong dalam pandangan kamera saat ini (tunggu hingga ~1.25s jika frame sedang sinkron)
+    // Cek target kursi kosong dalam pandangan kamera saat ini (prioritaskan pesan baru setelah service dipanggil)
+    uint64_t start_seq = 0;
+    {
+      std::lock_guard<std::mutex> lock(chair_mutex_);
+      start_seq = chair_msg_seq_;
+    }
     for (int i = 0; i < 25; ++i) {
-      EmptyChairTarget t = get_current_empty_chair();
-      if (t.valid && t.dist < chair_max_dist_) {
+      uint64_t cur_seq = 0;
+      EmptyChairTarget t = get_current_empty_chair(&cur_seq, 0.5);
+      if (t.valid && t.dist < chair_max_dist_ && (cur_seq > start_seq || i >= 5)) {
         chair_found = true;
         current_target = t;
         break;
@@ -1423,49 +1432,8 @@ public:
       loop_rate.sleep();
     }
 
-    // Jika pandangan tengah belum menemukan kursi kosong tetapi scan living room sudah mengunci sudutnya, putar ke sana
-    bool locked_empty_used = false;
-    double locked_empty_yaw = 0.0;
-    if (!chair_found) {
-      std::lock_guard<std::mutex> lock(living_room_lock_mutex_);
-      if (has_locked_empty_chair_yaw_) {
-        locked_empty_used = true;
-        locked_empty_yaw = locked_empty_chair_yaw_;
-      }
-    }
-
-    if (locked_empty_used) {
-      RCLCPP_INFO(
-        get_logger(),
-        "\033[1;32m[CHAIR]\033[0m Rotating to locked empty chair yaw: %.2f rad",
-        locked_empty_yaw);
-      aligned = rotateToAbsYaw(locked_empty_yaw, is_searching_chair_,
-        align_chair_tolerance_rad_, align_chair_p_gain_,
-        align_chair_min_speed_, align_chair_max_speed_, 6.0, "CHAIR");
-      stopRobot();
-
-      // Beri jeda sejenak untuk kamera stabil dan deteksi kursi langsung di hadapan
-      for (int i = 0; i < 20 && rclcpp::ok() && is_searching_chair_.load(); ++i) {
-        EmptyChairTarget t = get_current_empty_chair();
-        if (t.valid && t.dist < chair_max_dist_) {
-          current_target = t;
-          chair_found = true;
-          break;
-        }
-        loop_rate.sleep();
-      }
-
-      if (!chair_found) {
-        current_target.valid = true;
-        current_target.dist = 1.8;
-        current_target.side = "locked";
-        current_target.raw_info = "locked_empty_chair";
-        chair_found = true;
-      }
-    }
-
-    // Jika kursi belum terdeteksi (baik di FOV awal maupun via locked yaw), lakukan sweep scanning
-    // dan langsung berhenti seketika begitu kursi kosong terlihat di kamera!
+    // Jika kursi belum terdeteksi di FOV awal, lakukan sweep scanning real-time
+    // dan langsung berhenti seketika begitu kursi terlihat di kamera!
     if (!chair_found) {
       const double sweep_rad = search_chair_sweep_angle_deg_ * M_PI / 180.0;
       double cur_yaw = 0.0;
@@ -1475,7 +1443,7 @@ public:
           const double target_yaw = normalize_angle(cur_yaw + offset);
           auto sweep_start = now();
           while (rclcpp::ok() && is_searching_chair_.load()) {
-            EmptyChairTarget t = get_current_empty_chair();
+            EmptyChairTarget t = get_current_empty_chair(nullptr, 0.5);
             if (t.valid && t.dist < chair_max_dist_) {
               chair_found = true;
               current_target = t;
@@ -1497,7 +1465,7 @@ public:
           stopRobot();
           if (chair_found) break;
           for (int i = 0; i < 10 && rclcpp::ok() && is_searching_chair_.load(); ++i) {
-            EmptyChairTarget t = get_current_empty_chair();
+            EmptyChairTarget t = get_current_empty_chair(nullptr, 0.5);
             if (t.valid && t.dist < chair_max_dist_) {
               chair_found = true;
               current_target = t;
@@ -1510,15 +1478,15 @@ public:
       }
     }
 
-    // ALIGN: Sempurnakan hadap robot agar tepat presisi di titik tengah kursi via visual feedback
-    if (chair_found && current_target.valid && current_target.side != "locked") {
+    // ALIGN: 2 tahap (Coarse Odom/IMU + Fine Visual fresh-only) agar presisi center tanpa overshoot
+    if (chair_found && current_target.valid) {
       const double frame_w = camera_width_ > 0 ? static_cast<double>(camera_width_) : 1280.0;
-      const double target_cx = frame_w * 0.5;
-      const double align_tol_px = (frame_w >= 1000.0) ? 10.0 : 5.0;
+      const double target_cx = (frame_w * 0.5) + align_chair_center_offset_px_;
+      const double align_tol_px = std::max(5.0, align_chair_tolerance_px_);
 
       RCLCPP_INFO(
         get_logger(),
-        "\033[1;32m[CHAIR]\033[0m Target: %s (%.2fm, %s, cx=%.1f, target_cx=%.1f, tol=%.1f px), visual aligning...",
+        "\033[1;32m[CHAIR]\033[0m Target: %s (%.2fm, %s, cx=%.1f, target_cx=%.1f, tol=%.1f px), aligning...",
         current_target.raw_info.c_str(), current_target.dist, current_target.side.c_str(),
         current_target.cx, target_cx, align_tol_px);
       publishStatus("Chair in view! Aligning robot heading to face chair...");
@@ -1534,14 +1502,39 @@ public:
           "\033[1;32m[CHAIR]\033[0m Already aligned: cx=%.1f (target=%.1f), err=%.2frad",
           current_target.cx, target_cx, current_target.angle_err);
       } else {
-        auto align_start_time = now();
-        const double align_timeout_sec = 6.0;
-        int centered_frames = 0;
-        double locked_chair_yaw = 0.0;
-        bool has_locked_chair_yaw = getRobotYaw(locked_chair_yaw);
-        if (has_locked_chair_yaw) {
-          locked_chair_yaw = normalize_angle(locked_chair_yaw + current_target.angle_err);
+        // Tahap 1: Coarse Yaw via Odom/IMU jika kursi masih jauh dari tengah frame
+        const bool need_coarse = current_target.has_bbox
+          ? (std::abs(current_target.cx - target_cx) > align_tol_px * 2.5)
+          : (std::abs(current_target.angle_err) > align_chair_tolerance_rad_ * 1.5);
+        double cur_yaw = 0.0;
+        if (need_coarse && getRobotYaw(cur_yaw)) {
+          const double coarse_yaw = normalize_angle(cur_yaw + current_target.angle_err);
+          rotateToAbsYaw(coarse_yaw, is_searching_chair_,
+            align_chair_tolerance_rad_, align_chair_p_gain_,
+            align_chair_min_speed_, align_chair_max_speed_, 5.0, "CHAIR-COARSE");
+          stopRobot();
+
+          uint64_t seq_after_coarse = 0;
+          {
+            std::lock_guard<std::mutex> lock(chair_mutex_);
+            seq_after_coarse = chair_msg_seq_;
+          }
+          for (int i = 0; i < 12 && rclcpp::ok() && is_searching_chair_.load(); ++i) {
+            uint64_t cur_seq = 0;
+            EmptyChairTarget fresh_t = get_current_empty_chair(&cur_seq, 0.6);
+            if (cur_seq > seq_after_coarse && fresh_t.valid) {
+              current_target = fresh_t;
+              break;
+            }
+            loop_rate.sleep();
+          }
         }
+
+        // Tahap 2: Fine Visual Alignment strictly pada frame baru (step-and-check)
+        auto align_start_time = now();
+        const double align_timeout_sec = 8.0;
+        uint64_t last_processed_seq = 0;
+        int centered_fresh_frames = 0;
 
         while (rclcpp::ok() && is_searching_chair_.load()) {
           const double align_elapsed = (now() - align_start_time).seconds();
@@ -1550,57 +1543,56 @@ public:
             break;
           }
 
-          EmptyChairTarget t = get_current_empty_chair(has_locked_chair_yaw, locked_chair_yaw, 0.5);
+          uint64_t cur_seq = 0;
+          EmptyChairTarget t = get_current_empty_chair(&cur_seq, 0.6);
           if (!t.valid) {
-            centered_frames = 0;
-            geometry_msgs::msg::Twist stop_twist;
-            cmd_vel_pub_->publish(stop_twist);
+            centered_fresh_frames = 0;
+            stopRobot();
             loop_rate.sleep();
             continue;
           }
           current_target = t;
-          double cur_yaw = 0.0;
-          if (getRobotYaw(cur_yaw)) {
-            locked_chair_yaw = normalize_angle(cur_yaw + current_target.angle_err);
-            has_locked_chair_yaw = true;
-          }
 
-          bool is_aligned = false;
-          double angular_z = 0.0;
-
-          if (current_target.has_bbox) {
-            const double err_px_x = current_target.cx - target_cx;
-            if (std::abs(err_px_x) <= align_tol_px) {
-              is_aligned = true;
-            } else {
-              // err_px_x < 0: chair on left -> rotate left (+z); err_px_x > 0: chair on right -> rotate right (-z)
-              double w = -0.0012 * err_px_x;
-              double spd = std::clamp(std::abs(w), align_chair_min_speed_, align_chair_max_speed_);
-              angular_z = (err_px_x < 0.0) ? spd : -spd;
-            }
-          } else {
-            const double err = current_target.angle_err;
-            if (std::abs(err) <= align_chair_tolerance_rad_) {
-              is_aligned = true;
-            } else {
-              double w = align_chair_p_gain_ * err;
-              double spd = std::clamp(std::abs(w), align_chair_min_speed_, align_chair_max_speed_);
-              angular_z = (err >= 0.0) ? spd : -spd;
-            }
-          }
+          const bool is_aligned = current_target.has_bbox
+            ? (std::abs(current_target.cx - target_cx) <= align_tol_px)
+            : (std::abs(current_target.angle_err) <= align_chair_tolerance_rad_);
 
           if (is_aligned) {
-            centered_frames++;
-            geometry_msgs::msg::Twist stop_twist;
-            cmd_vel_pub_->publish(stop_twist);
-            if (centered_frames >= 3) { // Terpusat stabil selama ~150 ms
+            stopRobot();
+            if (cur_seq != last_processed_seq) {
+              centered_fresh_frames++;
+              last_processed_seq = cur_seq;
+            }
+            if (centered_fresh_frames >= 2) {
               aligned = true;
               break;
             }
             loop_rate.sleep();
             continue;
+          }
+
+          centered_fresh_frames = 0;
+          if (cur_seq == last_processed_seq) {
+            stopRobot();
+            loop_rate.sleep();
+            continue;
+          }
+
+          double angular_z = 0.0;
+          bool is_close = false;
+          if (current_target.has_bbox) {
+            const double err_px_x = current_target.cx - target_cx;
+            is_close = (std::abs(err_px_x) < align_tol_px * 3.0);
+            // err_px_x < 0: chair on left -> rotate left (+z); err_px_x > 0: chair on right -> rotate right (-z)
+            double w = -0.0012 * err_px_x;
+            double spd = std::clamp(std::abs(w), align_chair_min_speed_, align_chair_max_speed_);
+            angular_z = (err_px_x < 0.0) ? spd : -spd;
           } else {
-            centered_frames = 0;
+            const double err = current_target.angle_err;
+            is_close = (std::abs(err) < align_chair_tolerance_rad_ * 2.5);
+            double w = align_chair_p_gain_ * err;
+            double spd = std::clamp(std::abs(w), align_chair_min_speed_, align_chair_max_speed_);
+            angular_z = (err >= 0.0) ? spd : -spd;
           }
 
           geometry_msgs::msg::Twist twist;
@@ -1609,7 +1601,12 @@ public:
           twist.angular.z = angular_z;
           cmd_vel_pub_->publish(twist);
 
-          loop_rate.sleep();
+          const int pulse_ticks = is_close ? 2 : 3;
+          for (int k = 0; k < pulse_ticks && rclcpp::ok() && is_searching_chair_.load(); ++k) {
+            loop_rate.sleep();
+          }
+          stopRobot();
+          last_processed_seq = cur_seq;
         }
       }
     }
@@ -1635,9 +1632,6 @@ public:
           std::lock_guard<std::mutex> lock(living_room_lock_mutex_);
           if (have_yaw) {
             locked_yaw = cur_yaw;
-            locked_ok = true;
-          } else if (has_locked_empty_chair_yaw_) {
-            locked_yaw = locked_empty_chair_yaw_;
             locked_ok = true;
           }
           if (locked_ok) {
@@ -2766,6 +2760,8 @@ private:
   double align_chair_min_speed_{0.14};
   double align_chair_max_speed_{0.28};
   double align_chair_tolerance_rad_{0.07};
+  double align_chair_tolerance_px_{40.0};
+  double align_chair_center_offset_px_{0.0};
   int camera_width_{672};
 
   // TF2
@@ -2790,10 +2786,9 @@ private:
   double locked_guest1_yaw_{0.0};
   bool has_locked_guest2_yaw_{false};
   double locked_guest2_yaw_{0.0};
-  bool has_locked_empty_chair_yaw_{false};
-  double locked_empty_chair_yaw_{0.0};
 
   std::mutex chair_mutex_;
+  uint64_t chair_msg_seq_{0};
   bool chair_detected_{false};
   std::string latest_chair_info_;
   rclcpp::Time last_chair_time_{0, 0, RCL_ROS_TIME};

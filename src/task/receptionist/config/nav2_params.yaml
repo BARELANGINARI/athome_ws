@@ -102,13 +102,13 @@ controller_server:
       # DWB Local Planner Parameters (3-wheel omni)
       debug_trajectory_details: False    # Disable heavy debug logging to prevent loop rate dropping from 20Hz to 3Hz
       min_vel_x: 0.0                     # KUNCI MUTLAK: 0.0 m/s (DILARANG MUNDUR! Robot hanya boleh maju ke depan menghadap path)
-      max_vel_x: 0.55                    # Max forward velocity diturunkan ke 0.48 m/s agar manuver mengikuti path tetap stabil
-      min_vel_y: -0.12                   # Min lateral strafe velocity (-0.12 m/s) cukup lincah untuk sidestep rintangan tanpa membuat robot jalan kepiting
-      max_vel_y: 0.12                    # Max lateral strafe velocity (+0.12 m/s)
+      max_vel_x: 0.55                    # Max forward velocity (m/s, selaras dengan velocity_smoother)
+      min_vel_y: -0.20                   # Min lateral strafe velocity (-0.20 m/s) cukup lincah untuk sidestep rintangan tanpa membuat robot jalan kepiting
+      max_vel_y: 0.20                    # Max lateral strafe velocity (+0.20 m/s)
       min_speed_xy: 0.08                 # Min translational speed (m/s, mencegah micro-speed di bawah deadband motor)
-      max_speed_xy: 0.48                 # Max translational speed (m/s, selaras dengan velocity_smoother)
+      max_speed_xy: 0.55                 # Max translational speed (m/s, selaras dengan max_vel_x & velocity_smoother)
       max_vel_theta: 2.4                 # Max angular velocity (2.4 rad/s, 2x lipat & selaras dengan velocity_smoother & RotationShim)
-      min_speed_theta: 0.05              # Min angular velocity (rad/s) diturunkan ke 0.05 agar tersedia sampel rotasi pelan tanpa loncat 0 <-> 0.21
+      min_speed_theta: 0.15              # Min angular velocity (rad/s) disesuaikan ke 0.15 agar di atas deadband motor dan rotasi tidak macet
       acc_lim_x: 1.2                     # Translation X acceleration limit (m/s^2)
       acc_lim_y: 1.0                     # Translation Y acceleration limit (m/s^2)
       acc_lim_theta: 3.0                 # Angular acceleration limit (3.0 rad/s^2, selaras dengan velocity_smoother & RotationShim)
@@ -176,7 +176,7 @@ local_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer" # Safety buffer layer around obstacles
         cost_scaling_factor: 10.0        # Diturunkan dari 25.0 ke 10.0 agar medan tolak rintangan menyebar lebih luas dan landai
-        inflation_radius: 0.32           # Dinaikkan dari 0.35m ke 0.48m agar jarak aman avoidance bertambah (+24cm di luar bodi robot)
+        inflation_radius: 0.35           # Dinaikkan dari 0.35m ke 0.48m agar jarak aman avoidance bertambah (+24cm di luar bodi robot)
       always_send_full_costmap: True     # Send full costmap on publish
 
 # ---------------------------------------------------------------------
@@ -218,7 +218,7 @@ global_costmap:
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer" # Wall & obstacle inflation layer
         cost_scaling_factor: 12.0        # Diturunkan dari 25.0 ke 12.0 agar rute global berjarak dari dinding
-        inflation_radius: 0.32           # Dinaikkan dari 0.35m ke 0.48m (+24cm di luar bodi robot)
+        inflation_radius: 0.35           # Dinaikkan dari 0.35m ke 0.48m (+24cm di luar bodi robot)
       always_send_full_costmap: True     # Send full costmap on publish
 
 # ---------------------------------------------------------------------
