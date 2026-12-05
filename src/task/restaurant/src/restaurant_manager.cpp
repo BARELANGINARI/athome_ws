@@ -1540,6 +1540,8 @@ private:
       if (norm_item == "cheez it" || norm_item == "cheezit") return "Cheez-It";
       if (norm_item == "seven up") return "Seven Up";
       if (norm_item == "kopi o" || norm_item == "kopio") return "Kopi-O";
+      if (norm_item == "koh kae" || norm_item == "kohkae") return "Koh-Kae";
+      if (norm_item == "mr potato" || norm_item == "mister potato" || norm_item == "mrpotato") return "Mr. Potato";
       return capitalizeWords(norm_item);
     };
 
@@ -1552,11 +1554,12 @@ private:
       "green tea", "lemon tea", "red wine", "white wine",
       "coca cola", "root beer", "seven up", "potato chips", "cracker box",
       "sugar box", "tomato soup", "mustard bottle", "cheez it", "ice cream",
-      "hot dog",
+      "hot dog", "roller coaster", "mister potato", "mr potato", "wafer roll",
+      "koh kae",
       "coke", "cola", "pepsi", "sprite", "fanta", "beer", "wine",
       "water", "milk", "coffee", "latte", "tea", "juice", "soda", "lemonade", "smoothie",
-      "pringles", "crackers", "cracker", "biscuits", "biscuit",
-      "cookies", "cookie", "cornflakes", "cereal", "popcorn", "pretzels",
+      "pringles", "lays", "pocky", "tasto", "crackers", "cracker", "biscuits", "biscuit",
+      "cookies", "cookie", "cornflakes", "cereal", "porridge", "popcorn", "pretzels",
       "oreo", "chips", "snack", "candy", "chocolate", "sugar",
       "sandwich", "burger", "pizza", "pasta", "noodles", "ramen", "soup",
       "bread", "muffin", "cupcake", "donut", "cake", "tuna", "spam",
@@ -1589,6 +1592,14 @@ private:
       {"late", "Latte"}, {"latti", "Latte"}, {"lattee", "Latte"},
       {"mixed juice", "Mix Juice"}, {"mixjuice", "Mix Juice"}, {"mix choose", "Mix Juice"},
       {"mountain do", "Mountain Dew"}, {"mountaindew", "Mountain Dew"}, {"mountain due", "Mountain Dew"},
+      {"poridge", "Porridge"}, {"porige", "Porridge"},
+      {"kohkae", "Koh-Kae"}, {"kokae", "Koh-Kae"}, {"ko kae", "Koh-Kae"}, {"koh kay", "Koh-Kae"}, {"ko kay", "Koh-Kae"},
+      {"lay s", "Lays"}, {"laise", "Lays"},
+      {"mrpotato", "Mr. Potato"}, {"master potato", "Mr. Potato"},
+      {"poki", "Pocky"}, {"poky", "Pocky"}, {"pocki", "Pocky"}, {"pockey", "Pocky"},
+      {"rollercoaster", "Roller Coaster"}, {"roler coaster", "Roller Coaster"}, {"roller coster", "Roller Coaster"},
+      {"testo", "Tasto"}, {"tosto", "Tasto"}, {"tastos", "Tasto"},
+      {"wafer rolls", "Wafer Roll"}, {"waferroll", "Wafer Roll"}, {"waffer roll", "Wafer Roll"}, {"waffle roll", "Wafer Roll"},
       {"biscuit", "Biscuits"}, {"cookie", "Cookies"},
       {"noodle", "Noodles"}, {"cheetos", "Chips"}
     };
