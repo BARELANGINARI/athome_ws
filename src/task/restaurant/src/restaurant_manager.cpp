@@ -1539,6 +1539,7 @@ private:
     auto formatMenuItem = [](const std::string & norm_item) -> std::string {
       if (norm_item == "cheez it" || norm_item == "cheezit") return "Cheez-It";
       if (norm_item == "seven up") return "Seven Up";
+      if (norm_item == "kopi o" || norm_item == "kopio") return "Kopi-O";
       return capitalizeWords(norm_item);
     };
 
@@ -1546,13 +1547,14 @@ private:
     static const std::vector<std::string> kKnownMenuItems = {
       "chocolate milk", "strawberry juice", "orange juice", "apple juice",
       "grape juice", "mango juice", "pineapple juice", "tropical juice",
-      "sparkling water", "mineral water", "iced coffee", "black coffee",
-      "iced tea", "green tea", "lemon tea", "red wine", "white wine",
+      "mix juice", "mountain dew", "sparkling water", "mineral water",
+      "iced coffee", "black coffee", "kopi o", "iced tea", "black tea",
+      "green tea", "lemon tea", "red wine", "white wine",
       "coca cola", "root beer", "seven up", "potato chips", "cracker box",
       "sugar box", "tomato soup", "mustard bottle", "cheez it", "ice cream",
       "hot dog",
       "coke", "cola", "pepsi", "sprite", "fanta", "beer", "wine",
-      "water", "milk", "coffee", "tea", "juice", "soda", "lemonade", "smoothie",
+      "water", "milk", "coffee", "latte", "tea", "juice", "soda", "lemonade", "smoothie",
       "pringles", "crackers", "cracker", "biscuits", "biscuit",
       "cookies", "cookie", "cornflakes", "cereal", "popcorn", "pretzels",
       "oreo", "chips", "snack", "candy", "chocolate", "sugar",
@@ -1581,6 +1583,12 @@ private:
       {"corn flakes", "Cornflakes"}, {"crisps", "Chips"},
       {"doughnut", "Donut"}, {"7 up", "Seven Up"}, {"7up", "Seven Up"},
       {"choc milk", "Chocolate Milk"}, {"choco milk", "Chocolate Milk"},
+      {"black tee", "Black Tea"}, {"blacktea", "Black Tea"},
+      {"green tee", "Green Tea"}, {"greentea", "Green Tea"},
+      {"kopio", "Kopi-O"}, {"copy o", "Kopi-O"}, {"coffee o", "Kopi-O"},
+      {"late", "Latte"}, {"latti", "Latte"}, {"lattee", "Latte"},
+      {"mixed juice", "Mix Juice"}, {"mixjuice", "Mix Juice"}, {"mix choose", "Mix Juice"},
+      {"mountain do", "Mountain Dew"}, {"mountaindew", "Mountain Dew"}, {"mountain due", "Mountain Dew"},
       {"biscuit", "Biscuits"}, {"cookie", "Cookies"},
       {"noodle", "Noodles"}, {"cheetos", "Chips"}
     };

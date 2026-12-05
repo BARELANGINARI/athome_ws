@@ -1628,7 +1628,7 @@ private:
       }
       return "";
     };
-
+    // kamus nama orang
     if (slot == "person_name") {
       static const std::vector<PhoneticAlias> kNameAliases = {
         {"jefrey", "Jeffrey"}, {"jefri", "Jeffrey"}, {"geoffrey", "Jeffrey"},
