@@ -88,7 +88,7 @@ help_me_carry_node:
     homing_queue_search_angle_deg: 45.0       # Sudut sapuan pencarian antrian (derajat, kiri & kanan)
     homing_queue_search_speed: 0.32           # Kecepatan rotasi sapuan antrian (rad/s)
     homing_queue_start_delay: 2.0             # Jeda awal pulang
-    homing_queue_distance: 1.0               # Jarak henti & koordinat slot antrian
+    homing_queue_distance: 1.2               # Jarak henti & koordinat slot antrian
     homing_queue_resume_distance: 1.8        # Jarak lanjut pulang
     homing_queue_corridor: 1.20               # Lebar koridor antrian
     homing_queue_max_detect_dist: 2.30        # Jarak maks antrian
